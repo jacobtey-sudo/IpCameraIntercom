@@ -6,186 +6,715 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
+import android.widget.ImageView;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
-import android.os.Bundle;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+
 import com.alexvas.rtsp.widget.RtspSurfaceView;
 
-import javax.xml.parsers.ParserConfigurationException;
-import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 
-//Notes on how to disable the lock screen here: https://www.androidcentral.com/how-disable-lock-screen-android
+/**
+ * Экран домофона: видео с панели и состояния «Ожидание → Звонок → Разговор →
+ * Дверь открыта». Оформление и переходы повторяют вариант SentX, но вся рабочая
+ * логика (RTSP, TwoWayAudio, замок) остаётся нашей.
+ */
 public class MainActivity extends AppCompatActivity {
 
-    private ISAPIHandler handler;
-    private View sendAudioButton, recieveAudioButton, taklButton;
-    private BatteryManager bm;
+    private static final String TAG = "MainActivity";
+    public static final String ACTION_RING = "uk.co.speedfox.intercomtest.RING_SCREEN";
+    public static final String EXTRA_RING_SOURCE = "ring_source";
+
+    private static final int REQUEST_PERMISSIONS = 100;
+    private static final long OPENED_HOLD_MS = 6_000;
+    private static final long AUTO_ANSWER_DELAY_MS = 1_500;
+
+    /** Состояние экрана домофона. */
+    private enum Phase {IDLE, RINGING, TALKING, OPENED}
+
+    private AppConfig config;
+
+    // Видео
     private RtspSurfaceView screen;
+    private String currentRtspUrl;
+    private String currentRtspUser;
+    private String currentRtspPassword;
+
+    // Экраны-оверлеи
+    private View idleOverlay;
+    private View incomingOverlay;
+    private View talkingOverlay;
+
+    // Ожидание
+    private View statusDot;
+    private TextView statusText;
+    private TextView clockText;
+    private TextView dateText;
+    private TextView addressText;
+    private TextView idleHintText;
+    private TextView batteryText;
+    private View settingsButton;
+    private View reconnectButton;
+
+    // Звонок
+    private TextView callSource;
+    private View answerButton;
+    private View declineButton;
+
+    // Разговор
+    private TextView timerText;
+    private TextView openedBadge;
+    private TextView errorText;
+    private View openDoorButton;
+    private ImageView openDoorIcon;
+    private TextView openDoorLabel;
+    private View talkButton;
+    private ImageView talkIcon;
+    private TextView talkLabel;
+    private ImageView muteButton;
+    private View hangupButton;
+
+    private TwoWayAudio audio;
+    private IsapiClient audioClient;
+    private boolean speakerMuted;
+    private boolean pendingTalk;
+    private boolean resumed;
+    private Phase phase = Phase.IDLE;
+    private int talkSeconds;
+    private String lastStatus = "Готов";
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver batteryReceiver;
-    private TextView batteryIndicator;
+
+    private final Runnable clearStatus = () -> setStatus(lastStatus, 0);
+
+    private final Runnable clearCallError = () -> errorText.setVisibility(View.GONE);
+
+    private final Runnable openedReset = () -> {
+        if (phase == Phase.OPENED) {
+            phase = Phase.TALKING;
+            openedBadge.setVisibility(View.GONE);
+        }
+    };
+
+    private final Runnable autoAnswer = () -> {
+        if (!resumed) {
+            return;
+        }
+        if (phase == Phase.RINGING) {
+            answerCall();
+        }
+    };
+
+    private final Runnable secondTick = new Runnable() {
+        @Override
+        public void run() {
+            if (phase == Phase.TALKING || phase == Phase.OPENED) {
+                talkSeconds++;
+                timerText.setText(formatDuration(talkSeconds));
+                handler.postDelayed(this, 1000);
+            }
+        }
+    };
+
+    private final Runnable clockTick = new Runnable() {
+        @Override
+        public void run() {
+            Date now = new Date();
+            clockText.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(now));
+            dateText.setText(new SimpleDateFormat("EEEE, d MMMM", new Locale("ru")).format(now));
+            handler.postDelayed(this, 20_000);
+        }
+    };
+
+    private final CallBus.Listener busListener = new CallBus.Listener() {
+        @Override
+        public void onRing(String source) {
+            handleRing(source);
+        }
+
+        @Override
+        public void onRingEnded() {
+            if (phase == Phase.RINGING) {
+                setPhase(Phase.IDLE);
+            }
+        }
+
+        @Override
+        public void onUnlockResult(boolean success, String message) {
+            if (success) {
+                if (phase == Phase.TALKING || phase == Phase.OPENED) {
+                    enterOpened();
+                }
+            } else {
+                setCallError(message);
+            }
+        }
+
+        @Override
+        public void onStatus(String message) {
+            if (phase == Phase.TALKING || phase == Phase.OPENED) {
+                setCallError(message);
+            } else {
+                setStatus(message, 6000);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        config = new AppConfig(this);
         setContentView(R.layout.activity_main);
-        sendAudioButton = findViewById(R.id.sendAudioButton);
-        sendAudioButton.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View view, MotionEvent motionEvent) {
-                Log.d(MainActivity.class.getName(), "GOT TOUCH");
-                if(motionEvent.getAction() == MotionEvent.ACTION_DOWN)
-                {
-                    startAudio(true, false);
-                }
-                else if(motionEvent.getAction() == MotionEvent.ACTION_UP)
-                {
-                    stopAudio();
-                }
-                return true;
-            }
-        });
-
-        recieveAudioButton = findViewById(R.id.recieveAudioButton);
-        recieveAudioButton.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View view, MotionEvent motionEvent) {
-                Log.d(MainActivity.class.getName(), "GOT TOUCH");
-                if(motionEvent.getAction() == MotionEvent.ACTION_DOWN)
-                {
-                    startAudio(false, true);
-                }
-                else if(motionEvent.getAction() == MotionEvent.ACTION_UP)
-                {
-                    stopAudio();
-                }
-                return true;
-            }
-        });
-
-
-        taklButton = findViewById(R.id.talkButton);
-        taklButton.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View view, MotionEvent motionEvent) {
-                Log.d(MainActivity.class.getName(), "GOT TOUCH");
-                if(motionEvent.getAction() == MotionEvent.ACTION_DOWN)
-                {
-                    startAudio(true, true);
-                }
-                else if(motionEvent.getAction() == MotionEvent.ACTION_UP)
-                {
-                    stopAudio();
-                }
-                return true;
-            }
-        });
-
-        try {
-            handler= new ISAPIHandler(getString(R.string.camera_host), getString(R.string.username), getString(R.string.password));
-        } catch (ParserConfigurationException | IOException e) {
-            e.printStackTrace();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
         }
 
+        bindViews();
+        wireVideo();
+        wireButtons();
 
-        if (ContextCompat.checkSelfPermission(this,
-                Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.RECORD_AUDIO},
-                    1234);
-        }
-
-
-        batteryIndicator = findViewById(R.id.batteryIndicator);
-        bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
-        screen = findViewById(R.id.screen);
-        screen.init(Uri.parse("rtsp://" + getString(R.string.camera_host)), getString(R.string.username), getString(R.string.password));
-
-        IntentFilter batteryFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         batteryReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                updateBatteryState();
+                updateBattery(intent);
             }
         };
-        registerReceiver(batteryReceiver, batteryFilter);
+        Intent battery = registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (battery != null) {
+            updateBattery(battery);
+        }
+
+        handler.post(clockTick);
+        CallBus.add(busListener);
+        updateMuteVisual();
+        addressText.setText(config.host().isEmpty() ? getString(R.string.idle_not_configured) : config.host());
+        setPhase(Phase.IDLE);
+        requestPermissions();
+        IntercomService.start(this);
+
+        if (ACTION_RING.equals(getIntent().getAction())) {
+            handleRing(getIntent().getStringExtra(EXTRA_RING_SOURCE));
+        }
+    }
+
+    private void bindViews() {
+        screen = findViewById(R.id.screen);
+        idleOverlay = findViewById(R.id.idleOverlay);
+        incomingOverlay = findViewById(R.id.incomingOverlay);
+        talkingOverlay = findViewById(R.id.talkingOverlay);
+
+        statusDot = findViewById(R.id.statusDot);
+        statusText = findViewById(R.id.statusText);
+        clockText = findViewById(R.id.clockText);
+        dateText = findViewById(R.id.dateText);
+        addressText = findViewById(R.id.addressText);
+        idleHintText = findViewById(R.id.idleHintText);
+        batteryText = findViewById(R.id.batteryText);
+        settingsButton = findViewById(R.id.settingsButton);
+        reconnectButton = findViewById(R.id.reconnectButton);
+
+        callSource = findViewById(R.id.callSource);
+        answerButton = findViewById(R.id.answerButton);
+        declineButton = findViewById(R.id.declineButton);
+
+        timerText = findViewById(R.id.timerText);
+        openedBadge = findViewById(R.id.openedBadge);
+        errorText = findViewById(R.id.errorText);
+        openDoorButton = findViewById(R.id.openDoorButton);
+        openDoorIcon = findViewById(R.id.openDoorIcon);
+        openDoorLabel = findViewById(R.id.openDoorLabel);
+        talkButton = findViewById(R.id.talkButton);
+        talkIcon = findViewById(R.id.talkIcon);
+        talkLabel = findViewById(R.id.talkLabel);
+        muteButton = findViewById(R.id.muteButton);
+        hangupButton = findViewById(R.id.hangupButton);
+    }
+
+    private void wireVideo() {
+        screen.setStatusListener(new RtspSurfaceView.RtspStatusListener() {
+            @Override
+            public void onRtspStatusConnecting() {
+                reportVideo("Видео: подключение…", false, 0);
+            }
+
+            @Override
+            public void onRtspStatusConnected() {
+                reportVideo("Видео подключено", true, 3000);
+            }
+
+            @Override
+            public void onRtspStatusDisconnected() {
+                reportVideo("Видео отключено", false, 0);
+            }
+
+            @Override
+            public void onRtspStatusFailedUnauthorized() {
+                reportVideo("Видео: неверный логин или пароль", false, 0);
+            }
+
+            @Override
+            public void onRtspStatusFailed(String reason) {
+                reportVideo("Видео: " + reason, false, 0);
+            }
+
+            @Override
+            public void onRtspFirstFrameRendered() {
+                reportVideo("Видео работает", true, 2000);
+            }
+        });
+    }
+
+    private void wireButtons() {
+        openDoorButton.setOnClickListener(v -> {
+            setCallInfo(getString(R.string.unlocking), 0);
+            IntercomService.unlock(this);
+        });
+
+        talkButton.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    setTalkPressed(true);
+                    startTalking();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    setTalkPressed(false);
+                    stopTalking();
+                    return true;
+                default:
+                    return false;
+            }
+        });
+
+        muteButton.setOnClickListener(v -> {
+            speakerMuted = !speakerMuted;
+            if (audio != null) {
+                audio.setSpeakerMuted(speakerMuted);
+            }
+            updateMuteVisual();
+            setCallInfo(speakerMuted ? "Динамик выключен" : "Динамик включён", 2000);
+        });
+
+        hangupButton.setOnClickListener(v -> hangUp());
+
+        reconnectButton.setOnClickListener(v -> {
+            setStatus("Проверка связи…", 3000);
+            IntercomService.reload(this);
+        });
+
+        settingsButton.setOnClickListener(v ->
+                startActivity(new Intent(this, SettingsActivity.class)));
+
+        answerButton.setOnClickListener(v -> answerCall());
+        declineButton.setOnClickListener(v -> declineCall());
     }
 
     @Override
-    public void onResume()
-    {
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (ACTION_RING.equals(intent.getAction())) {
+            handleRing(intent.getStringExtra(EXTRA_RING_SOURCE));
+        }
+    }
+
+    @Override
+    protected void onResume() {
         super.onResume();
-        screen.start(true, false);
-        updateBatteryState();
-    }
-
-    private void updateBatteryState() {
-        String isCharging = bm.isCharging() ? "" +Character.toChars(0x26a1)[0] : new String(new int[]{0x1F50B}, 0, 1);
-        String batLevel = "" + bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + "% " + isCharging;
-        batteryIndicator.setText(batLevel);
+        resumed = true;
+        if (phase != Phase.IDLE) {
+            startVideo();
+        }
+        addressText.setText(config.host().isEmpty() ? getString(R.string.idle_not_configured) : config.host());
+        if (phase == Phase.RINGING && config.autoAnswer() && audio == null) {
+            handler.postDelayed(autoAnswer, 1000);
+        }
+        if (config.kiosk()) {
+            try {
+                startLockTask();
+            } catch (Exception e) {
+                Log.w(TAG, "Киоск-режим недоступен: " + e.getMessage());
+            }
+        }
     }
 
     @Override
-    public void onPause()
-    {
+    protected void onPause() {
+        resumed = false;
+        stopAudio();
+        screen.stop();
+        handler.removeCallbacks(autoAnswer);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        CallBus.remove(busListener);
+        handler.removeCallbacksAndMessages(null);
+        if (batteryReceiver != null) {
+            try {
+                unregisterReceiver(batteryReceiver);
+            } catch (IllegalArgumentException ignored) {
+                // уже отписались
+            }
+        }
+        stopAudio();
+        IsapiClient client = audioClient;
+        audioClient = null;
+        if (client != null) {
+            client.close();
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
+    // ==== Видео =========================================================
+
+    private void startVideo() {
+        if (!resumed || screen.isStarted()) {
+            return;
+        }
+        String url = config.rtspUrl();
+        if (!url.equals(currentRtspUrl)
+                || !config.user().equals(currentRtspUser)
+                || !config.password().equals(currentRtspPassword)) {
+            screen.stop();
+            screen.init(Uri.parse(url), config.user(), config.password());
+            currentRtspUrl = url;
+            currentRtspUser = config.user();
+            currentRtspPassword = config.password();
+        }
+        screen.start(true, false);
+    }
+
+    private void stopVideo() {
         screen.stop();
     }
 
-    public void gotoSettings(View v)
-    {
-        startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
-    }
-
-    public void startAudio(boolean sendAudio, boolean receiveAudio)
-    {
-        Log.d(MainActivity.class.getName(), "Starting audio");
-        try {
-            handler.startAudio(sendAudio, receiveAudio);
+    /** Статус видео. В заставке видео не идёт — сообщения плеера игнорируем. */
+    private void reportVideo(String text, boolean online, long clearAfterMs) {
+        if (phase == Phase.IDLE) {
+            return;
         }
-        catch (IOException e)
-        {
-            Log.d(MainActivity.class.getName(), "Failed to start audio " + e.getMessage());
-            e.printStackTrace();
+        if (online) {
+            setCallInfo(text, clearAfterMs);
+        } else {
+            setCallError(text, clearAfterMs);
         }
     }
 
-    public void stopAudio()
-    {
-        Log.d(MainActivity.class.getName(), "Stopping audio");
-        try {
-            handler.stopAudioOutput("1"); //Hack. This needs to be passed back somehow
-        } catch (ISAPIException e) {
-            Log.d(MainActivity.class.getName(), "Failed to stop audio " + e.getMessage());
-            e.printStackTrace();
+    // ==== Состояния экрана ==============================================
+
+    private void setPhase(Phase next) {
+        phase = next;
+        idleOverlay.setVisibility(next == Phase.IDLE ? View.VISIBLE : View.GONE);
+        incomingOverlay.setVisibility(next == Phase.RINGING ? View.VISIBLE : View.GONE);
+        talkingOverlay.setVisibility(
+                next == Phase.TALKING || next == Phase.OPENED ? View.VISIBLE : View.GONE);
+
+        if (next == Phase.RINGING || next == Phase.TALKING || next == Phase.OPENED) {
+            startVideo();
+        }
+
+        handler.removeCallbacks(secondTick);
+        if (next == Phase.TALKING || next == Phase.OPENED) {
+            handler.post(secondTick);
+        }
+        if (next != Phase.OPENED) {
+            openedBadge.setVisibility(View.GONE);
+        }
+        if (next == Phase.IDLE) {
+            stopVideo();
+            statusText.setText(R.string.idle_ready);
+            statusDot.setBackgroundTintList(ColorStateList.valueOf(color(R.color.sky)));
+            idleHintText.setVisibility(config.host().isEmpty() ? View.VISIBLE : View.GONE);
+            talkSeconds = 0;
+            timerText.setText(formatDuration(0));
+            handler.removeCallbacks(openedReset);
+            errorText.setVisibility(View.GONE);
         }
     }
 
+    private void enterOpened() {
+        phase = Phase.OPENED;
+        openedBadge.setVisibility(View.VISIBLE);
+        errorText.setVisibility(View.GONE);
+        handler.removeCallbacks(openedReset);
+        handler.postDelayed(openedReset, OPENED_HOLD_MS);
+    }
+
+    // ==== Звонок ========================================================
+
+    private void handleRing(String source) {
+        if (phase == Phase.TALKING || phase == Phase.OPENED) {
+            return;
+        }
+        callSource.setText(getString(R.string.call_source, source == null ? "панель" : source));
+        setPhase(Phase.RINGING);
+        vibrate();
+        handler.removeCallbacks(autoAnswer);
+        if (config.autoAnswer()) {
+            handler.postDelayed(autoAnswer, AUTO_ANSWER_DELAY_MS);
+        }
+    }
+
+    private void answerCall() {
+        handler.removeCallbacks(autoAnswer);
+        setPhase(Phase.TALKING);
+        talkSeconds = 0;
+        timerText.setText(formatDuration(0));
+        IntercomService.clearCall(this);
+        startAudio();
+    }
+
+    private void declineCall() {
+        handler.removeCallbacks(autoAnswer);
+        setPhase(Phase.IDLE);
+        IntercomService.clearCall(this);
+        stopAudio();
+    }
+
+    private void hangUp() {
+        setPhase(Phase.IDLE);
+        setStatus("Вызов завершён", 1500);
+        IntercomService.clearCall(this);
+        stopAudio();
+    }
+
+    private void vibrate() {
+        Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createWaveform(new long[]{0, 400, 200, 400}, -1));
+        } else {
+            vibrator.vibrate(new long[]{0, 400, 200, 400}, -1);
+        }
+    }
+
+    // ==== Звук ==========================================================
+
+    private void startTalking() {
+        if (audio != null && audio.isRunning()) {
+            audio.setTalking(true);
+            return;
+        }
+        pendingTalk = true;
+        startAudio();
+    }
+
+    private void stopTalking() {
+        pendingTalk = false;
+        if (audio != null) {
+            audio.setTalking(false);
+        }
+    }
+
+    private void startAudio() {
+        if (!hasMicPermission()) {
+            requestPermissions();
+            Toast.makeText(this, R.string.need_mic, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (audio != null && audio.isRunning()) {
+            return;
+        }
+        if (audio != null) {
+            audio.stop();
+            audio = null;
+        }
+        if (audioClient != null) {
+            audioClient.close();
+        }
+
+        final TwoWayAudio.Callback callback = new TwoWayAudio.Callback() {
+            @Override
+            public void onStarted(AudioCodec codec, String channelId) {
+                setCallInfo(getString(R.string.audio_started, codec.getDisplayName(), channelId), 4000);
+                if (pendingTalk && audio != null) {
+                    pendingTalk = false;
+                    audio.setTalking(true);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                setCallError(message);
+            }
+
+            @Override
+            public void onStopped() {
+                audio = null;
+            }
+        };
+
+        audioClient = new IsapiClient(config.host(), config.isapiPort(), config.user(), config.password());
+        audio = new TwoWayAudio(this, audioClient, config.audioChannel(), config.audioCodec(), callback);
+        audio.setSpeakerMuted(speakerMuted);
+        audio.start();
+    }
+
+    private void stopAudio() {
+        pendingTalk = false;
+        setTalkPressed(false);
+        TwoWayAudio current = audio;
+        audio = null;
+        if (current != null) {
+            current.stop();
+        }
+    }
+
+    private void setTalkPressed(boolean pressed) {
+        talkButton.setBackgroundTintList(ColorStateList.valueOf(color(
+                pressed ? R.color.amber : R.color.panel_high)));
+        talkIcon.setImageTintList(ColorStateList.valueOf(color(
+                pressed ? R.color.amber_content : R.color.amber)));
+        talkLabel.setText(pressed ? R.string.ptt_talking : R.string.ptt_hold);
+        talkLabel.setTextColor(color(pressed ? R.color.amber_content : R.color.text_secondary));
+    }
+
+    private void updateMuteVisual() {
+        muteButton.setImageResource(speakerMuted ? R.drawable.ic_volume_off : R.drawable.ic_volume_up);
+        muteButton.setContentDescription(getString(speakerMuted ? R.string.mute_on : R.string.mute_off));
+    }
+
+    // ==== Разрешения ====================================================
+
+    private void requestPermissions() {
+        List<String> needed = new ArrayList<>();
+        if (!hasMicPermission()) {
+            needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (!needed.isEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQUEST_PERMISSIONS);
+        }
+    }
+
+    private boolean hasMicPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
 
     @Override
-    public void onRequestPermissionsResult(int requestCode,
-                                           String permissions[], int[] grantResults) {
-        switch (requestCode) {
-            case 1234: {
-                // If request is cancelled, the result arrays are empty.
-                if (grantResults.length > 0
-                        && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-
-                } else {
-                    Log.d("TAG", "permission denied by user");
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_PERMISSIONS) {
+            for (int i = 0; i < permissions.length; i++) {
+                if (Manifest.permission.RECORD_AUDIO.equals(permissions[i])
+                        && grantResults[i] != PackageManager.PERMISSION_GRANTED) {
+                    setCallError(getString(R.string.need_mic));
                 }
-                return;
             }
         }
-
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
+    // ==== Мелочи ========================================================
+
+    private void updateBattery(Intent intent) {
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                || status == BatteryManager.BATTERY_STATUS_FULL;
+        if (level >= 0 && scale > 0) {
+            int percent = Math.round(level * 100f / scale);
+            batteryText.setText(getString(charging ? R.string.battery_charging : R.string.battery,
+                    percent));
+        }
+    }
+
+    private void setStatus(String text, long clearAfterMs) {
+        lastStatus = text;
+        statusText.setText(text);
+        handler.removeCallbacks(clearStatus);
+        if (clearAfterMs > 0) {
+            handler.postDelayed(clearStatus, clearAfterMs);
+        }
+    }
+
+    /** Баннер ошибки на экране разговора. clearAfterMs=0 — не скрывать. */
+    private void setCallError(String text) {
+        setCallError(text, 6000);
+    }
+
+    private void setCallError(String text, long clearAfterMs) {
+        showBanner(text, clearAfterMs, true);
+    }
+
+    /** Нейтральная подсказка (не ошибка): «Звук включён», «Открываю замок…» и т.п. */
+    private void setCallInfo(String text) {
+        setCallInfo(text, 6000);
+    }
+
+    private void setCallInfo(String text, long clearAfterMs) {
+        showBanner(text, clearAfterMs, false);
+    }
+
+    private void showBanner(String text, long clearAfterMs, boolean error) {
+        errorText.setText(text);
+        errorText.setTextColor(color(error ? R.color.decline_red : R.color.text_primary));
+        errorText.setBackgroundResource(error ? R.drawable.bg_badge_error : R.drawable.bg_badge_info);
+        errorText.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(clearCallError);
+        if (clearAfterMs > 0) {
+            handler.postDelayed(clearCallError, clearAfterMs);
+        }
+    }
+
+    private int color(int res) {
+        return ContextCompat.getColor(this, res);
+    }
+
+    private static String formatDuration(int seconds) {
+        return String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60);
+    }
 }

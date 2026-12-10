@@ -1,14 +1,280 @@
-# IpCameraIntercom
-An Android app that can turns certain IP cameras into intercoms with 2-way audio functionality. It uses Hikvision's Integrated Security API aka ISAPI to do this. This reuired some mofifications to the okhttp library so the underlying tcp/ip connection could be accessed. 
+# IpCameraIntercom — домофон из панели Hikvision/HiWatch и Android-планшета
 
-This is from the work in this project: https://blog.speedfox.co.uk/articles/1666958513-ip_camera_intercom/
+Приложение для Android-планшета, которое превращает вызывную панель
+**Hikvision / HiWatch DS-I114W** (и совместимые устройства с ISAPI) в домофон:
 
-## Building and using the app
-Just import the project into intellij or build on the command line like any other android app
+- живое видео с панели по RTSP (поток содержит и звук);
+- двусторонний звук (микрофон планшета → динамик панели и обратно);
+- кнопка открытия замка через реле панели (IO trigger);
+- приём звонка через `alertStream` панели (кнопка на тревожном входе) или HTTP-триггер;
+- автозапуск после загрузки, режим киоска, работа как launcher (HOME).
 
-You will need to update cameraSettings.xml with the settings for your camera. Also you will need to add the ip address of your camera to network_security_config.xml otherwise you will get the error " CLEARTEXT communication to camera not permitted by network security policy". Finally, to use this out of the box you will probably need to update your camera's settings to use 16bit PCM audio at 8000 samples/second. See the blog post above for the exact settings. 
+> Панель и планшет должны находиться в одной локальной сети. ISAPI работает по
+> HTTP без шифрования — не публикуйте панель и планшет в интернет.
 
-## Cameras tested with 
-* HikVision DS-2CD2145FWD-IS
+## Проверено на реальной панели
 
-Please email me if you get this to work with another camera and I'll update this list. 
+```
+Модель:   DS-I114W (deviceName «Intercom», deviceType «IPCamera»)
+Прошивка: V5.4.81 build 190111
+S/N:      DS-I114W20180609AAWR215463936
+```
+
+Что подтверждено живыми запросами к панели:
+
+- **RTSP** `/Streaming/Channels/101` отдаёт видео H.264 1280×720 25 к/с **и**
+  звук `pcm_mulaw` 8 кГц моно.
+- **TwoWayAudio** канал `1`, кодек `G.711ulaw`. Состояние `enabled=false` до
+  сессии; `PUT .../open` включает канал (`enabled` становится `true`) и
+  возвращает `sessionId`. Без `open` доступ к `/audioData` не выдаётся.
+- **Приём звука**: `GET .../audioData` даёт ≈8 КБ/с (8 кГц × 1 байт), поток
+  идёт параллельно с `PUT .../audioData` на другом сокете.
+- **Отправка звука**: `PUT .../audioData` с `Content-Type: application/octet-stream`
+  и потоком G.711 принимается (`statusCode=1`).
+- **Кнопка вызова** подключена к тревожному входу и приходит в `alertStream`
+  как `<eventType>IO</eventType>`, `<eventState>active</eventState>`,
+  `<inputIOPortID>1</inputIOPortID>`.
+- **Реле**: `PUT /ISAPI/System/IO/outputs/1/trigger` со значением `high`
+  удерживает выход в `active` до явного `low` (автосброса по `pulseDuration`
+  нет). Значение `<outputState>pulse</outputState>` панель не принимает
+  (`statusCode=6`).
+- **`RemoteControl/door`** на этой прошивке не поддерживается
+  (`statusCode=4`), поэтому используется только режим «Реле панели».
+
+## Возможности
+
+| Функция | Как реализовано |
+|---|---|
+| Видео | RTSP `rtsp://host:554/Streaming/Channels/101` через `rtsp-client-android` |
+| Звук | ISAPI `/ISAPI/System/TwoWayAudio/channels/{id}` + сырые TCP-сокеты `/audioData` |
+| Кодеки | G.711 μ-law, G.711 A-law, PCM 16 бит / 8 кГц, автоопределение |
+| Замок | `PUT /ISAPI/System/IO/outputs/{id}/trigger` (high→low) |
+| Звонок | `GET /ISAPI/Event/notification/alertStream` (в т.ч. `IO`/`active`) + HTTP-сервер на планшете |
+| Полудуплекс | пока нажата кнопка «Говорить», динамик приглушается (нет эха) |
+| Автозапуск | foreground-сервис + `BOOT_COMPLETED` |
+| Киоск | `startLockTask()` + приложение может работать как HOME |
+
+Экран домофона работает как «заставка → звонок → разговор»:
+
+- **Заставка (ожидание)** — тёмный экран, крупные часы с датой, статус
+  «Готов к звонку», кнопки «Переподключить» и «Настройки». Видео в это время не
+  идёт (экономия ресурсов).
+- **Входящий вызов** — поверх изображения с камеры всплывает диалог
+  «ВХОДЯЩИЙ ЗВОНОК» с кнопками «Ответить» / «Отклонить».
+- **Разговор** — поверх видео диалог с замком: «Открыть дверь», рация
+  «Держать» (нажал-держишь), «Положить», переключатель звука и таймер вызова.
+- **Дверь открыта** — зелёная плашка на 6 секунд, затем снова «Разговор».
+
+По умолчанию **автоответ выключен** — звонок ждёт нажатия «Ответить». Его можно
+включить в настройках.
+
+## Сборка
+
+Требования: JDK 17, Android SDK (platform 34, build-tools 34.0.0).
+
+```bash
+cd IpCameraIntercom
+./gradlew assembleDebug
+```
+
+APK: `app/build/outputs/apk/debug/app-debug.apk`.
+
+Установка на планшет:
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Проверка логики без устройства:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+## Первичная настройка
+
+1. Включите на панели ISAPI/OpenAPI и создайте пользователя с правами
+   администратора (в DS-I114W это обычно `admin`).
+2. Установите приложение и откройте **Настройки** (шестерёнка в правом верхнем
+   углу).
+3. Заполните:
+
+   | Поле | Значение для DS-I114W |
+   |---|---|
+   | Адрес панели | IP панели, например `192.168.1.9` |
+   | HTTP-порт ISAPI | `80` (если на панели не изменён) |
+   | Пользователь / пароль | учётные данные ISAPI |
+   | RTSP-порт | `554` |
+   | Путь RTSP | `/Streaming/Channels/101` (основной поток) или `/102` (субпоток) |
+   | Канал TwoWayAudio | пусто = автоопределение |
+   | Кодек | `Авто` (если звука нет — см. раздел «Проблемы») |
+   | Способ открытия | «Реле панели» (для DS-I114W — единственный рабочий режим) |
+   | Номер реле | обычно `1` |
+   | Импульс | `600` мс (подберите под свой замок) |
+   | HTTP-триггер | включён, порт `8090` |
+   | Токен | желательно задать, если планшет доступен другим устройствам |
+
+4. Нажмите **«Проверить связь»** — приложение запросит
+   `/ISAPI/System/deviceInfo` и покажет модель/прошивку.
+5. Нажмите **«Проверить замок»** — реле щёлкнет (если подключено).
+
+## Подключение замка
+
+У DS-I114W есть выход реле (обычно `COM`/`NO`). Схема:
+
+```
+Блок питания 12 В + ── COM реле
+NO реле ───────────── + электромагнитного замка
+− блока питания ───── − замка
+```
+
+Параметры в приложении:
+
+- **Способ открытия**: «Реле панели (IO trigger)».
+- **Номер реле**: `1` (если в панели несколько выходов — укажите нужный).
+- **Импульс**: время удержания реле в состоянии `high`, затем приложение
+  автоматически отправляет `low`.
+
+На проверенной прошивке DS-I114W выход реле `1` в режиме `pulse` всё равно
+удерживается высоким до явного `low`, поэтому «Импульс» в приложении реально
+задаёт длительность открытия (по умолчанию `600` мс). Режим «Команда двери»
+(`AccessControl/RemoteControl/door/1`) эта прошивка не поддерживает.
+
+## Звонок с панели
+
+Есть два независимых источника звонка.
+
+### 1. alertStream (автоматически)
+
+Сервис подключается к
+`/ISAPI/Event/notification/alertStream`. Звонком считается:
+
+- `eventType`, содержащий `call`, `doorbell`, `visitor`, `videophone` или
+  `alarm` (в состоянии `active`);
+- тревожный вход панели — `eventType=IO`, `eventState=active`,
+  `inputIOPortID=1`. На проверенной DS-I114W кнопка вызова подключена именно
+  к входу 1, поэтому звонок приходит этим событием.
+
+События в состоянии `inactive` (например, постоянный шум `videoloss`)
+игнорируются. При звонке планшет показывает экран звонка, вибрирует и (если
+включён автоответ) запускает звук. Если по какой-то причине событие кнопки не
+приходит, используйте HTTP-триггер.
+
+### 2. HTTP-триггер
+
+На планшете работает HTTP-сервер (по умолчанию порт `8090`):
+
+```bash
+# имитировать звонок
+curl "http://IP-ПЛАНШЕТА:8090/ring"
+
+# открыть замок
+curl "http://IP-ПЛАНШЕТА:8090/open"
+
+# состояние и настройки
+curl "http://IP-ПЛАНШЕТА:8090/status"
+```
+
+Если задан токен:
+
+```bash
+curl "http://IP-ПЛАНШЕТА:8090/ring?token=СЕКРЕТ"
+# или
+curl -H "X-Token: СЕКРЕТ" "http://IP-ПЛАНШЕТА:8090/ring"
+```
+
+Триггер можно вызвать из Home Assistant, Tasker, скрипта на роутере или с
+самой панели, если она умеет отправлять HTTP-уведомления при нажатии кнопки.
+
+## Режим киоска и автозапуск
+
+- В настройках включите **«Запускать после загрузки планшета»**.
+- Включите **«Киоск-режим»** — приложение запросит закрепление экрана
+  (`startLockTask`). На устройстве без прав device owner потребуется
+  подтвердить закрепление один раз.
+- Приложение объявлено как HOME-launcher. На выделенном планшете выберите его
+  приложением по умолчанию для кнопки Home.
+- Отключите оптимизацию батареи для приложения, иначе система может убить
+  foreground-сервис.
+- Разрешите уведомления (Android 13+) и, если нужно, «Полноэкранные
+  уведомления» — по ним открывается экран звонка при заблокированном планшете.
+
+## Как это устроено
+
+```
+app/src/main/java/uk/co/speedfox/intercomtest/
+├── MainActivity.java      — видео, ответ на звонок, рация, кнопки
+├── SettingsActivity.java  — настройки и проверка связи/замка
+├── IntercomService.java   — foreground-сервис, alertStream, звонки, замок
+├── TriggerServer.java     — HTTP /ring, /open, /status
+├── TwoWayAudio.java       — AudioRecord/AudioTrack + G.711/PCM
+├── IsapiClient.java       — Digest-авторизация, ISAPI, сырые сокеты audioData
+├── HttpDigest.java        — RFC 2617/2069 Digest (MD5, MD5-sess, qop=auth)
+├── G711.java              — μ-law/A-law кодек
+├── AudioCodec.java        — выбор кодека
+├── AppConfig.java         — SharedPreferences
+├── CallBus.java           — события внутри процесса
+├── UnlockMode.java        — режимы открытия замка
+└── BootReceiver.java      — автозапуск
+```
+
+Ключевые ISAPI-эндпоинты:
+
+```
+GET  /ISAPI/System/deviceInfo
+GET  /ISAPI/System/TwoWayAudio/channels
+PUT  /ISAPI/System/TwoWayAudio/channels/{id}/open
+PUT  /ISAPI/System/TwoWayAudio/channels/{id}/close
+PUT  /ISAPI/System/TwoWayAudio/channels/{id}/audioData   (отправка звука)
+GET  /ISAPI/System/TwoWayAudio/channels/{id}/audioData   (приём звука)
+PUT  /ISAPI/System/IO/outputs/{id}/trigger
+GET  /ISAPI/System/IO/outputs/{id}/status          (проверка состояния реле)
+PUT  /ISAPI/AccessControl/RemoteControl/door/1     (не поддерживается DS-I114W)
+GET  /ISAPI/Event/notification/alertStream
+```
+
+Звук идёт по отдельным TCP-соединениям: после `200 OK` на `PUT /audioData`
+клиент пишет сырые кадры кодека, а `GET /audioData` читает поток с панели.
+Если панель отвечает `Transfer-Encoding: chunked`, приложение декодирует
+чанки автоматически.
+
+## Проблемы и решения
+
+| Симптом | Что проверить |
+|---|---|
+| `401` при проверке связи | логин/пароль ISAPI; пользователь должен иметь права admin |
+| Видео не идёт | RTSP-путь (`/101`), порт 554, включён ли RTSP в панели; кнопка «Переподключить» |
+| Звук не слышно | приложение само вызывает `.../open` (до этого канал `enabled=false`); проверьте кодек (`G.711 μ-law`), канал TwoWayAudio и что на панели включён аудиопоток |
+| Микрофон не работает | разрешение `RECORD_AUDIO`; панель должна поддерживать TwoWayAudio |
+| Замок не открывается | проверьте номер реле, импульс, питание замка; попробуйте «Команда двери» |
+| Звонок не приходит сам | проверьте, что кнопка подключена к тревожному входу 1 (событие `IO`/`active`); иначе используйте `/ring` |
+| `/status` не отвечает | порт 8090 занят или HTTP-сервер отключён в настройках |
+| После перезагрузки не запускается | разрешение автозапуска, отключённая оптимизация батареи, «Запускать после загрузки» |
+
+### О кодеках
+
+Панель сообщает кодек в `/TwoWayAudio/channels` (`audioCompressionType`).
+В режиме «Авто» приложение использует его. Если список каналов недоступен,
+выбирается G.711 μ-law. При «тишине» или шуме вместо голоса принудительно
+выберите другой кодек: некоторые прошивки DS-I114W работают только с
+PCM 16 бит, другие — только с G.711.
+
+### Безопасность
+
+- Смените заводской пароль панели.
+- Задайте токен HTTP-триггера, если планшет доступен не только вам.
+- Не пробрасывайте порты панели/планшета в интернет.
+- Приложение хранит пароль в SharedPreferences приложения; на выделенном
+  планшете ограничьте физический доступ.
+
+## Ограничения
+
+- Проверка выполнялась на реальной DS-I114W (V5.4.81 build 190111): RTSP,
+  TwoWayAudio, реле и событие кнопки работают так, как описано выше. Другие
+  прошивки могут отличаться набором ISAPI-эндпоинтов.
+- Полудуплекс: во время разговора динамик приглушается. Полный дуплекс с
+  эхоподавлением зависит от аппаратной акустики планшета.
+- Некоторые прошивки требуют `POST` вместо `PUT` для open/close — приложение
+  автоматически пробует `POST` при `404/405/501`.
+- `USE_FULL_SCREEN_INTENT` на Android 14 может быть ограничен системой;
+  в киоск-режиме экран звонка и так открыт.

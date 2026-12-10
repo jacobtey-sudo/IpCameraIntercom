@@ -7,4 +7,27 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- Палитра домофона (перенесена из варианта SentX) -->
+    <color name="amber">#FFFFC857</color>
+    <color name="sky">#FF4FC3F7</color>
+    <color name="answer_green">#FF2FBF71</color>
+    <color name="decline_red">#FFE05252</color>
+
+    <color name="ink">#FF05070A</color>
+    <color name="panel">#FF10151A</color>
+    <color name="panel_high">#FF1A2129</color>
+    <color name="hairline">#FF263039</color>
+
+    <color name="text_primary">#FFEDF2F7</color>
+    <color name="text_secondary">#FF97A5B1</color>
+    <color name="text_muted">#FF8A9AA6</color>
+
+    <color name="control_disabled">#FF2A3138</color>
+    <color name="control_disabled_content">#FF6C7883</color>
+
+    <color name="amber_content">#FF0B0F13</color>
+    <color name="amber_soft">#29FFC857</color>
+    <color name="error_soft">#24E05252</color>
+    <color name="ink_scrim">#D110151A</color>
 </resources>
