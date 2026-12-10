@@ -158,7 +158,11 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void onRingEnded() {
             if (phase == Phase.RINGING) {
-                setPhase(Phase.IDLE);
+                if (config.backgroundMode()) {
+                    leaveCallScreen();
+                } else {
+                    setPhase(Phase.IDLE);
+                }
             }
         }
 
@@ -358,7 +362,7 @@ public class MainActivity extends AppCompatActivity {
         if (phase == Phase.RINGING && config.autoAnswer() && audio == null) {
             handler.postDelayed(autoAnswer, 1000);
         }
-        if (config.kiosk()) {
+        if (config.kiosk() && !config.backgroundMode()) {
             try {
                 startLockTask();
             } catch (Exception e) {
@@ -511,16 +515,37 @@ public class MainActivity extends AppCompatActivity {
 
     private void declineCall() {
         handler.removeCallbacks(autoAnswer);
-        setPhase(Phase.IDLE);
         IntercomService.clearCall(this);
+        if (config.backgroundMode()) {
+            leaveCallScreen();
+            return;
+        }
+        setPhase(Phase.IDLE);
         stopAudio();
     }
 
     private void hangUp() {
+        IntercomService.clearCall(this);
+        if (config.backgroundMode()) {
+            leaveCallScreen();
+            return;
+        }
         setPhase(Phase.IDLE);
         setStatus("Вызов завершён", 1500);
-        IntercomService.clearCall(this);
         stopAudio();
+    }
+
+    /** В фоновом режиме закрывает экран звонка и возвращает видеостену. */
+    private void leaveCallScreen() {
+        pendingTalk = false;
+        setTalkPressed(false);
+        stopAudio();
+        if (screen != null) {
+            screen.stop();
+        }
+        if (config.backgroundMode()) {
+            finishAndRemoveTask();
+        }
     }
 
     private void vibrate() {

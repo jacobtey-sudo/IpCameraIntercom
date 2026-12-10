@@ -17,6 +17,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
@@ -40,6 +41,8 @@ public class IntercomService extends Service {
     public static final String ACTION_UNLOCK = "uk.co.speedfox.intercomtest.UNLOCK";
     public static final String ACTION_RING = "uk.co.speedfox.intercomtest.RING";
     public static final String ACTION_CLEAR_CALL = "uk.co.speedfox.intercomtest.CLEAR_CALL";
+    public static final String ACTION_LAUNCH_WALL = "uk.co.speedfox.intercomtest.LAUNCH_WALL";
+    public static final String EXTRA_LAUNCH_WALL = "launch_wall";
 
     private static final String CHANNEL_SERVICE = "intercom_service";
     // Канал звонков намеренно без звука: мелодию играет сам сервис (своя мелодия
@@ -66,6 +69,26 @@ public class IntercomService extends Service {
 
     public static void start(Context context) {
         Intent intent = new Intent(context, IntercomService.class).setAction(ACTION_START);
+        ContextCompat.startForegroundService(context, intent);
+    }
+
+    /** Запуск после загрузки: дополнительно поднять видеостену (если включено). */
+    public static void startOnBoot(Context context) {
+        Intent intent = new Intent(context, IntercomService.class)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_LAUNCH_WALL, true);
+        ContextCompat.startForegroundService(context, intent);
+    }
+
+    /** Тестовый звонок из настроек. */
+    public static void ringNow(Context context) {
+        Intent intent = new Intent(context, IntercomService.class).setAction(ACTION_RING);
+        ContextCompat.startForegroundService(context, intent);
+    }
+
+    /** Открыть приложение видеостены (кнопка из настроек). */
+    public static void launchWallNow(Context context) {
+        Intent intent = new Intent(context, IntercomService.class).setAction(ACTION_LAUNCH_WALL);
         ContextCompat.startForegroundService(context, intent);
     }
 
@@ -114,8 +137,14 @@ public class IntercomService extends Service {
                 case ACTION_CLEAR_CALL:
                     clearCallNotification();
                     break;
+                case ACTION_LAUNCH_WALL:
+                    launchWall();
+                    break;
                 default:
                     break;
+            }
+            if (intent.getBooleanExtra(EXTRA_LAUNCH_WALL, false)) {
+                main.postDelayed(this::launchWall, 3000);
             }
         }
         return START_STICKY;
@@ -261,8 +290,75 @@ public class IntercomService extends Service {
         CallBus.ring(source);
         showCallNotification(source);
         startRinging();
+        main.post(() -> launchCallActivity(source));
         main.removeCallbacks(clearCallRunnable);
         main.postDelayed(clearCallRunnable, 30_000);
+    }
+
+    /** В фоновом режиме поднимает экран звонка поверх tinyCam (нужно «поверх окон»). */
+    private void launchCallActivity(String source) {
+        if (!config.backgroundMode()) {
+            return;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Log.i(TAG, "Звонок: нет разрешения «поверх других» — только уведомление");
+            return;
+        }
+        Intent intent = new Intent(this, MainActivity.class)
+                .setAction(MainActivity.ACTION_RING)
+                .putExtra(MainActivity.EXTRA_RING_SOURCE, source)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        try {
+            startActivity(intent);
+            Log.i(TAG, "Звонок: экран поднят поверх других приложений");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Не удалось поднять экран звонка: " + e.getMessage());
+        }
+    }
+
+    /** После загрузки открывает приложение видеостены (например, tinyCam). */
+    private void launchWall() {
+        if (!config.backgroundMode() || !config.wallOnBoot()) {
+            return;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Log.i(TAG, "Видеостена: нет разрешения «поверх других» — не запускаю");
+            return;
+        }
+        String pkg = resolveWallPackage();
+        Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null) {
+            Log.i(TAG, "Видеостена не найдена: " + pkg);
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        try {
+            startActivity(launch);
+            Log.i(TAG, "Открыл видеостену: " + pkg);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Не удалось открыть видеостену: " + e.getMessage());
+        }
+    }
+
+    /** Настроенный пакет, а если его нет — tinyCam Pro или обычный. */
+    private String resolveWallPackage() {
+        String configured = config.wallPackage();
+        if (isLaunchable(configured)) {
+            return configured;
+        }
+        for (String candidate : new String[]{"com.alexvas.dvr.pro", "com.alexvas.dvr"}) {
+            if (isLaunchable(candidate)) {
+                return candidate;
+            }
+        }
+        return configured;
+    }
+
+    private boolean isLaunchable(String pkg) {
+        return pkg != null && !pkg.isEmpty()
+                && getPackageManager().getLaunchIntentForPackage(pkg) != null;
     }
 
     private final Runnable clearCallRunnable = this::clearCallNotification;

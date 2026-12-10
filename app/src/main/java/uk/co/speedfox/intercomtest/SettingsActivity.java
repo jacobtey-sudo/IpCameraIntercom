@@ -4,7 +4,9 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
@@ -43,6 +45,10 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat autoAnswer;
     private SwitchCompat kiosk;
     private SwitchCompat startOnBoot;
+    private SwitchCompat backgroundMode;
+    private SwitchCompat wallOnBoot;
+    private EditText wallPackage;
+    private TextView permissionStatus;
     private TextView ringtoneName;
     private TextView testStatus;
 
@@ -72,6 +78,10 @@ public class SettingsActivity extends AppCompatActivity {
         autoAnswer = findViewById(R.id.swAutoAnswer);
         kiosk = findViewById(R.id.swKiosk);
         startOnBoot = findViewById(R.id.swStartOnBoot);
+        backgroundMode = findViewById(R.id.swBackground);
+        wallOnBoot = findViewById(R.id.swWallOnBoot);
+        wallPackage = findViewById(R.id.etWallPackage);
+        permissionStatus = findViewById(R.id.tvPermissionStatus);
         ringtoneName = findViewById(R.id.tvRingtone);
         testStatus = findViewById(R.id.tvTestStatus);
 
@@ -88,6 +98,61 @@ public class SettingsActivity extends AppCompatActivity {
             updateRingtoneLabel();
             Toast.makeText(this, R.string.ringtone_reset_done, Toast.LENGTH_SHORT).show();
         });
+        findViewById(R.id.btnOverlay).setOnClickListener(v -> openOverlaySettings());
+        findViewById(R.id.btnBattery).setOnClickListener(v -> requestBatteryExemption());
+        findViewById(R.id.btnOpenWall).setOnClickListener(v -> {
+            if (!applyFields()) {
+                return;
+            }
+            IntercomService.launchWallNow(this);
+            Toast.makeText(this, R.string.wall_opening, Toast.LENGTH_SHORT).show();
+        });
+        findViewById(R.id.btnTestRing).setOnClickListener(v -> {
+            if (!applyFields()) {
+                return;
+            }
+            IntercomService.ringNow(this);
+            Toast.makeText(this, R.string.test_ring_started, Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updatePermissionStatus();
+    }
+
+    private void openOverlaySettings() {
+        Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.permission_unavailable, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void requestBatteryExemption() {
+        Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.permission_unavailable, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void updatePermissionStatus() {
+        boolean overlay = Settings.canDrawOverlays(this);
+        boolean battery = isIgnoringBattery();
+        permissionStatus.setText(getString(R.string.permission_status,
+                overlay ? getString(R.string.yes) : getString(R.string.no),
+                battery ? getString(R.string.yes) : getString(R.string.no)));
+    }
+
+    private boolean isIgnoringBattery() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
     }
 
     private void setupSpinners() {
@@ -129,14 +194,28 @@ public class SettingsActivity extends AppCompatActivity {
         autoAnswer.setChecked(config.autoAnswer());
         kiosk.setChecked(config.kiosk());
         startOnBoot.setChecked(config.startOnBoot());
+        backgroundMode.setChecked(config.backgroundMode());
+        wallOnBoot.setChecked(config.wallOnBoot());
+        wallPackage.setText(config.wallPackage());
         updateRingtoneLabel();
+        updatePermissionStatus();
     }
 
     private void save() {
+        if (!applyFields()) {
+            return;
+        }
+        IntercomService.reload(this);
+        Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show();
+        finish();
+    }
+
+    /** Записывает поля в конфиг. false — если адрес панели пустой. */
+    private boolean applyFields() {
         String hostValue = text(host);
         if (hostValue.isEmpty()) {
             host.setError(getString(R.string.error_host));
-            return;
+            return false;
         }
         config.setHost(hostValue);
         config.setIsapiPort(intValue(isapiPort, 80));
@@ -156,10 +235,10 @@ public class SettingsActivity extends AppCompatActivity {
         config.setAutoAnswer(autoAnswer.isChecked());
         config.setKiosk(kiosk.isChecked());
         config.setStartOnBoot(startOnBoot.isChecked());
-
-        IntercomService.reload(this);
-        Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show();
-        finish();
+        config.setBackgroundMode(backgroundMode.isChecked());
+        config.setWallOnBoot(wallOnBoot.isChecked());
+        config.setWallPackage(text(wallPackage));
+        return true;
     }
 
     // ==== Мелодия вызова ================================================

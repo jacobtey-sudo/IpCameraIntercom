@@ -202,6 +202,40 @@ public final class AppConfig {
         prefs.edit().putBoolean("start_on_boot", value).apply();
     }
 
+    // --- Фоновый режим / видеостена ------------------------------------
+
+    /** true — домофон висит в фоне и выходит на экран только на звонок. */
+    public boolean backgroundMode() {
+        return prefs.getBoolean("background_mode", true);
+    }
+
+    public void setBackgroundMode(boolean value) {
+        prefs.edit().putBoolean("background_mode", value).apply();
+    }
+
+    /** Открывать приложение видеостены после загрузки планшета. */
+    public boolean wallOnBoot() {
+        return prefs.getBoolean("wall_on_boot", true);
+    }
+
+    public void setWallOnBoot(boolean value) {
+        prefs.edit().putBoolean("wall_on_boot", value).apply();
+    }
+
+    /** Пакет приложения видеостены (tinyCam по умолчанию). */
+    public String wallPackage() {
+        String v = prefs.getString("wall_package", "com.alexvas.dvr");
+        if (v == null || v.trim().isEmpty()) {
+            return "com.alexvas.dvr";
+        }
+        return v.trim();
+    }
+
+    public void setWallPackage(String value) {
+        prefs.edit().putString("wall_package",
+                value == null || value.trim().isEmpty() ? "com.alexvas.dvr" : value.trim()).apply();
+    }
+
     /** URI своей мелодии на вызов. Пусто — системный рингтон по умолчанию. */
     public String ringtoneUri() {
         String v = prefs.getString("ringtone_uri", "");
