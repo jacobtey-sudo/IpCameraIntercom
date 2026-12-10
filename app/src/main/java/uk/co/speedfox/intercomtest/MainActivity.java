@@ -548,6 +548,23 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override
+    public void onBackPressed() {
+        // В фоновом режиме «Назад» = отбой/отклонение и возврат к видеостене,
+        // а не выход в лаунчер.
+        if (config.backgroundMode()) {
+            if (phase == Phase.RINGING) {
+                declineCall();
+            } else if (phase == Phase.TALKING || phase == Phase.OPENED) {
+                hangUp();
+            } else {
+                leaveCallScreen();
+            }
+            return;
+        }
+        super.onBackPressed();
+    }
+
     private void vibrate() {
         Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         if (vibrator == null || !vibrator.hasVibrator()) {
