@@ -24,6 +24,6 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         Log.i(TAG, "Запуск домофона после загрузки");
-        IntercomService.start(context);
+        IntercomService.startOnBoot(context);
     }
 }

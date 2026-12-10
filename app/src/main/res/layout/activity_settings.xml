@@ -232,6 +232,69 @@
             android:layout_marginTop="8dp"
             android:text="@string/ringtone_reset" />
 
+        <TextView
+            style="@style/SettingsSection"
+            android:text="@string/section_mode" />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swBackground"
+            style="@style/SettingsSwitch"
+            android:text="@string/label_background_mode" />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swWallOnBoot"
+            style="@style/SettingsSwitch"
+            android:text="@string/label_wall_on_boot" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_wall_package" />
+        <EditText
+            android:id="@+id/etWallPackage"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_wall_package"
+            android:inputType="text" />
+
+        <Button
+            android:id="@+id/btnOpenWall"
+            style="@style/IntercomButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/btn_open_wall" />
+
+        <Button
+            android:id="@+id/btnOverlay"
+            style="@style/IntercomButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/btn_overlay" />
+
+        <Button
+            android:id="@+id/btnBattery"
+            style="@style/IntercomButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/btn_battery" />
+
+        <TextView
+            android:id="@+id/tvPermissionStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:textColor="#FFB0BEC5"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnTestRing"
+            style="@style/IntercomButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/btn_test_ring" />
+
         <Button
             android:id="@+id/btnSave"
             style="@style/IntercomButton.Accent"
