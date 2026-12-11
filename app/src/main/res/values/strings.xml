@@ -99,6 +99,8 @@
     <string name="incoming_pill">ВХОДЯЩИЙ ЗВОНОК</string>
     <string name="incoming_title">Вызов с домофона</string>
     <string name="incoming_subtitle">кнопка вызова · тревожный вход 1</string>
+    <string name="incoming_strip_title">Входящий вызов</string>
+    <string name="incoming_strip_hint">нажмите «Ответить»</string>
     <string name="open_door">Открыть дверь</string>
     <string name="hangup">Положить</string>
     <string name="mute_on">Включить звук</string>

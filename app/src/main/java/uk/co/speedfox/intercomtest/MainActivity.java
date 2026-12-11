@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -35,6 +37,8 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Экран домофона: видео с панели и состояния «Ожидание → Звонок → Разговор →
@@ -61,6 +65,11 @@ public class MainActivity extends AppCompatActivity {
     private String currentRtspUrl;
     private String currentRtspUser;
     private String currentRtspPassword;
+    private ImageView snapshotView;
+    private volatile IsapiClient snapshotClient;
+    private ExecutorService snapshotExecutor;
+    private volatile boolean videoFrameSeen;
+    private int snapshotGeneration;
 
     // Экраны-оверлеи
     private View idleOverlay;
@@ -191,6 +200,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         config = new AppConfig(this);
+        snapshotExecutor = Executors.newSingleThreadExecutor();
         setContentView(R.layout.activity_main);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -232,6 +242,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void bindViews() {
         screen = findViewById(R.id.screen);
+        snapshotView = findViewById(R.id.snapshotView);
         idleOverlay = findViewById(R.id.idleOverlay);
         incomingOverlay = findViewById(R.id.incomingOverlay);
         talkingOverlay = findViewById(R.id.talkingOverlay);
@@ -292,6 +303,9 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onRtspFirstFrameRendered() {
+                videoFrameSeen = true;
+                Log.i(TAG, "Видео: первый кадр RTSP");
+                hideSnapshot();
                 reportVideo("Видео работает", true, 2000);
             }
         });
@@ -384,6 +398,14 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         CallBus.remove(busListener);
         handler.removeCallbacksAndMessages(null);
+        if (snapshotExecutor != null) {
+            snapshotExecutor.shutdownNow();
+        }
+        IsapiClient snapClient = snapshotClient;
+        snapshotClient = null;
+        if (snapClient != null) {
+            snapClient.close();
+        }
         if (batteryReceiver != null) {
             try {
                 unregisterReceiver(batteryReceiver);
@@ -437,6 +459,81 @@ public class MainActivity extends AppCompatActivity {
         screen.stop();
     }
 
+    // ==== Мгновенный снимок =============================================
+
+    /**
+     * Пока RTSP устанавливает соединение, показываем JPEG с ISAPI. На локальной
+     * сети снимок приходит за доли секунды, поэтому лицо посетителя видно сразу.
+     */
+    private void loadSnapshot() {
+        if (snapshotExecutor == null || snapshotExecutor.isShutdown()
+                || config.host().isEmpty()) {
+            return;
+        }
+        final int channel = config.snapshotChannel();
+        final int generation = ++snapshotGeneration;
+        snapshotExecutor.execute(() -> {
+            byte[] jpeg = CallSnapshot.fresh(20_000);
+            boolean fromCache = jpeg != null;
+            if (jpeg == null) {
+                // Сервис начинает качать снимок одновременно со звонком.
+                // Даём ему до 600 мс, чтобы не дублировать запрос.
+                for (int i = 0; i < 6 && jpeg == null; i++) {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    jpeg = CallSnapshot.fresh(20_000);
+                }
+                fromCache = jpeg != null;
+            }
+            if (jpeg == null) {
+                try {
+                    IsapiClient client = snapshotClient;
+                    if (client == null) {
+                        client = new IsapiClient(config.host(), config.isapiPort(),
+                                config.user(), config.password());
+                        snapshotClient = client;
+                    }
+                    jpeg = client.snapshot(channel);
+                } catch (Exception e) {
+                    Log.w(TAG, "Снимок панели: " + e.getMessage());
+                    return;
+                }
+            }
+            Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+            if (bitmap == null) {
+                Log.w(TAG, "Снимок панели: JPEG не декодировался");
+                return;
+            }
+            final boolean cached = fromCache;
+            runOnUiThread(() -> {
+                if (generation != snapshotGeneration || videoFrameSeen
+                        || phase == Phase.IDLE || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                snapshotView.setImageBitmap(bitmap);
+                snapshotView.setVisibility(View.VISIBLE);
+                snapshotView.setAlpha(1f);
+                Log.i(TAG, "Снимок панели показан" + (cached ? " (из кэша)" : ""));
+            });
+        });
+    }
+
+    private void hideSnapshot() {
+        if (snapshotView == null || snapshotView.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        snapshotView.animate().cancel();
+        snapshotView.animate().alpha(0f).setDuration(220).withEndAction(() -> {
+            snapshotView.setVisibility(View.GONE);
+            snapshotView.setImageDrawable(null);
+            snapshotView.setAlpha(1f);
+        }).start();
+    }
+
     /** Статус видео. В заставке видео не идёт — сообщения плеера игнорируем. */
     private void reportVideo(String text, boolean online, long clearAfterMs) {
         if (phase == Phase.IDLE) {
@@ -452,12 +549,18 @@ public class MainActivity extends AppCompatActivity {
     // ==== Состояния экрана ==============================================
 
     private void setPhase(Phase next) {
+        Phase previous = phase;
         phase = next;
         idleOverlay.setVisibility(next == Phase.IDLE ? View.VISIBLE : View.GONE);
         incomingOverlay.setVisibility(next == Phase.RINGING ? View.VISIBLE : View.GONE);
         talkingOverlay.setVisibility(
                 next == Phase.TALKING || next == Phase.OPENED ? View.VISIBLE : View.GONE);
 
+        if (next == Phase.RINGING && previous != Phase.RINGING) {
+            // При повторном звонке поверх уже идущего видео снапшот не нужен:
+            // иначе он останется висеть, потому что первого кадра больше не будет.
+            videoFrameSeen = false;
+        }
         if (next == Phase.RINGING || next == Phase.TALKING || next == Phase.OPENED) {
             startVideo();
         }
@@ -470,6 +573,9 @@ public class MainActivity extends AppCompatActivity {
             openedBadge.setVisibility(View.GONE);
         }
         if (next == Phase.IDLE) {
+            videoFrameSeen = false;
+            snapshotGeneration++;
+            hideSnapshot();
             stopVideo();
             statusText.setText(R.string.idle_ready);
             statusDot.setBackgroundTintList(ColorStateList.valueOf(color(R.color.sky)));
@@ -497,6 +603,9 @@ public class MainActivity extends AppCompatActivity {
         }
         callSource.setText(getString(R.string.call_source, source == null ? "панель" : source));
         setPhase(Phase.RINGING);
+        if (!videoFrameSeen) {
+            loadSnapshot();
+        }
         vibrate();
         handler.removeCallbacks(autoAnswer);
         if (config.autoAnswer()) {

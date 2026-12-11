@@ -142,6 +142,37 @@ public final class IsapiClient {
         return sb.toString();
     }
 
+    // ==== Снимок с камеры ===============================================
+
+    /**
+     * JPEG-снимок канала панели: 101 — основной поток, 102 — подпоток.
+     * Нужен, чтобы показать лицо посетителя сразу, пока RTSP ещё подключается.
+     */
+    public byte[] snapshot(int channel) throws IOException {
+        String path = "/ISAPI/Streaming/channels/" + channel + "/picture";
+        Request request = new Request.Builder()
+                .url(baseUrl + path)
+                .header("Accept", "image/jpeg")
+                .get()
+                .build();
+        try (Response response = http.newCall(request).execute()) {
+            int code = response.code();
+            ResponseBody body = response.body();
+            if (code < 200 || code >= 300) {
+                throw new IsapiException(code, "GET " + path + ": HTTP " + code);
+            }
+            if (body == null) {
+                throw new IsapiException("GET " + path + ": пустой ответ");
+            }
+            return body.bytes();
+        } catch (IOException e) {
+            if (e instanceof IsapiException) {
+                throw e;
+            }
+            throw new IsapiException(-1, "GET " + path + ": " + e.getMessage(), e);
+        }
+    }
+
     // ==== Двусторонний звук =============================================
 
     public static final class AudioChannel {

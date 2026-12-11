@@ -77,6 +77,28 @@ public final class AppConfig {
         prefs.edit().putString("rtsp_path", clean(value, DEFAULT_RTSP_PATH)).apply();
     }
 
+    /** Номер канала ISAPI для снимка из пути RTSP: /Streaming/Channels/101 -> 101. */
+    public int snapshotChannel() {
+        String path = rtspPath();
+        int slash = path.lastIndexOf('/');
+        String tail = slash >= 0 ? path.substring(slash + 1) : path;
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digits.append(c);
+            }
+        }
+        if (digits.length() >= 3) {
+            try {
+                return Integer.parseInt(digits.toString());
+            } catch (NumberFormatException ignored) {
+                // ниже вернём основной канал
+            }
+        }
+        return 101;
+    }
+
     public String user() {
         String v = prefs.getString("user", DEFAULT_USER);
         return v == null ? DEFAULT_USER : v.trim();
