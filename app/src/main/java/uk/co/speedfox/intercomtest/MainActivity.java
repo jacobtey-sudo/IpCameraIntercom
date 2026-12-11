@@ -15,11 +15,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -54,6 +56,8 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_PERMISSIONS = 100;
     private static final long OPENED_HOLD_MS = 6_000;
     private static final long AUTO_ANSWER_DELAY_MS = 1_500;
+    /** Максимальная длительность нажатия, считающегося тапом для двойного тапа. */
+    private static final long TALK_TAP_MAX_MS = 350;
 
     /** Состояние экрана домофона. */
     private enum Phase {IDLE, RINGING, TALKING, OPENED}
@@ -109,6 +113,10 @@ public class MainActivity extends AppCompatActivity {
     private IsapiClient audioClient;
     private boolean speakerMuted;
     private boolean pendingTalk;
+    private boolean talkLatched;
+    private boolean secondTapCandidate;
+    private long lastTalkTapAt;
+    private long talkDownAt;
     private boolean resumed;
     private Phase phase = Phase.IDLE;
     private int talkSeconds;
@@ -320,14 +328,44 @@ public class MainActivity extends AppCompatActivity {
         talkButton.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    talkDownAt = SystemClock.elapsedRealtime();
+                    secondTapCandidate = !talkLatched && lastTalkTapAt > 0
+                            && talkDownAt - lastTalkTapAt <= ViewConfiguration.getDoubleTapTimeout();
+                    if (talkLatched) {
+                        // Микрофон уже зафиксирован: палец не меняет состояние,
+                        // одиночный тап выключит его на отпускании.
+                        return true;
+                    }
                     setTalkPressed(true);
                     startTalking();
                     return true;
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
+                case MotionEvent.ACTION_CANCEL: {
+                    long now = SystemClock.elapsedRealtime();
+                    boolean tap = event.getActionMasked() == MotionEvent.ACTION_UP
+                            && now - talkDownAt <= TALK_TAP_MAX_MS;
+                    if (talkLatched) {
+                        if (tap) {
+                            unlatchTalk();
+                        }
+                        return true;
+                    }
+                    if (tap && secondTapCandidate) {
+                        secondTapCandidate = false;
+                        lastTalkTapAt = 0;
+                        latchTalk();
+                        return true;
+                    }
+                    secondTapCandidate = false;
+                    if (tap) {
+                        lastTalkTapAt = now;
+                    } else {
+                        lastTalkTapAt = 0;
+                    }
                     setTalkPressed(false);
                     stopTalking();
                     return true;
+                }
                 default:
                     return false;
             }
@@ -704,6 +742,26 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** Двойной тап: микрофон остаётся включённым, пока не тапнешь ещё раз. */
+    private void latchTalk() {
+        talkLatched = true;
+        pendingTalk = true;
+        setTalkPressed(true);
+        startTalking();
+        setCallInfo(getString(R.string.ptt_latched_hint), 3500);
+        Log.i(TAG, "Микрофон зафиксирован");
+    }
+
+    /** Одиночный тап по зафиксированному микрофону: выключаем передачу. */
+    private void unlatchTalk() {
+        talkLatched = false;
+        secondTapCandidate = false;
+        lastTalkTapAt = 0;
+        setTalkPressed(false);
+        stopTalking();
+        Log.i(TAG, "Микрофон снят с фиксации");
+    }
+
     private void startAudio() {
         if (!hasMicPermission()) {
             requestPermissions();
@@ -733,6 +791,9 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onError(String message) {
+                talkLatched = false;
+                lastTalkTapAt = 0;
+                setTalkPressed(false);
                 setCallError(message);
             }
 
@@ -749,6 +810,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopAudio() {
+        talkLatched = false;
+        secondTapCandidate = false;
+        lastTalkTapAt = 0;
         pendingTalk = false;
         setTalkPressed(false);
         TwoWayAudio current = audio;
@@ -763,7 +827,11 @@ public class MainActivity extends AppCompatActivity {
                 pressed ? R.color.amber : R.color.panel_high)));
         talkIcon.setImageTintList(ColorStateList.valueOf(color(
                 pressed ? R.color.amber_content : R.color.amber)));
-        talkLabel.setText(pressed ? R.string.ptt_talking : R.string.ptt_hold);
+        if (pressed && talkLatched) {
+            talkLabel.setText(R.string.ptt_latched);
+        } else {
+            talkLabel.setText(pressed ? R.string.ptt_talking : R.string.ptt_hold);
+        }
         talkLabel.setTextColor(color(pressed ? R.color.amber_content : R.color.text_secondary));
     }
 
