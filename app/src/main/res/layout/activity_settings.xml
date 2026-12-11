@@ -115,6 +115,11 @@
             android:id="@+id/spCodec"
             style="@style/SettingsSpinner" />
 
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swPanelNoise"
+            style="@style/SettingsSwitch"
+            android:text="@string/label_panel_noise" />
+
         <TextView
             style="@style/SettingsSection"
             android:text="@string/section_lock" />

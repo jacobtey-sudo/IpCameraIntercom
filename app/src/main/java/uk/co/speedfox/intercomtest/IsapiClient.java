@@ -263,6 +263,25 @@ public final class IsapiClient {
 
     // ==== Замок =========================================================
 
+    /**
+     * Включает/выключает штатное шумоподавление двустороннего аудио панели.
+     * Панель сама чистит вход микрофона — это заметно снижает уличный шум.
+     */
+    public void setTwoWayAudioNoiseReduce(boolean enabled, int channel) throws IOException {
+        String path = "/ISAPI/System/TwoWayAudio/channels/" + channel;
+        String xml = get(path);
+        String value = enabled ? "true" : "false";
+        if (xml.contains("<noisereduce>")) {
+            xml = xml.replaceAll("<noisereduce>.*?</noisereduce>",
+                    "<noisereduce>" + value + "</noisereduce>");
+        } else {
+            xml = xml.replace("</TwoWayAudioChannel>",
+                    "<noisereduce>" + value + "</noisereduce></TwoWayAudioChannel>");
+        }
+        putXml(path, xml);
+        Log.i(TAG, "Шумоподавление панели: " + value);
+    }
+
     public void unlock(UnlockMode mode, int outputId, int pulseMs) throws IOException {
         if (mode == UnlockMode.NONE) {
             throw new IsapiException("Открытие замка отключено в настройках");
