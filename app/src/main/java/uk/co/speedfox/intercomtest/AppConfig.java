@@ -235,6 +235,14 @@ public final class AppConfig {
         prefs.edit().putBoolean("background_mode", value).apply();
     }
 
+    public boolean fullDuplex() {
+        return prefs.getBoolean("full_duplex", false);
+    }
+
+    public void setFullDuplex(boolean value) {
+        prefs.edit().putBoolean("full_duplex", value).apply();
+    }
+
     /** Открывать приложение видеостены после загрузки планшета. */
     public boolean wallOnBoot() {
         return prefs.getBoolean("wall_on_boot", true);

@@ -47,6 +47,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat startOnBoot;
     private SwitchCompat backgroundMode;
     private SwitchCompat wallOnBoot;
+    private SwitchCompat duplex;
     private EditText wallPackage;
     private TextView permissionStatus;
     private TextView ringtoneName;
@@ -80,6 +81,7 @@ public class SettingsActivity extends AppCompatActivity {
         startOnBoot = findViewById(R.id.swStartOnBoot);
         backgroundMode = findViewById(R.id.swBackground);
         wallOnBoot = findViewById(R.id.swWallOnBoot);
+        duplex = findViewById(R.id.swDuplex);
         wallPackage = findViewById(R.id.etWallPackage);
         permissionStatus = findViewById(R.id.tvPermissionStatus);
         ringtoneName = findViewById(R.id.tvRingtone);
@@ -196,6 +198,7 @@ public class SettingsActivity extends AppCompatActivity {
         startOnBoot.setChecked(config.startOnBoot());
         backgroundMode.setChecked(config.backgroundMode());
         wallOnBoot.setChecked(config.wallOnBoot());
+        duplex.setChecked(config.fullDuplex());
         wallPackage.setText(config.wallPackage());
         updateRingtoneLabel();
         updatePermissionStatus();
@@ -237,6 +240,7 @@ public class SettingsActivity extends AppCompatActivity {
         config.setStartOnBoot(startOnBoot.isChecked());
         config.setBackgroundMode(backgroundMode.isChecked());
         config.setWallOnBoot(wallOnBoot.isChecked());
+        config.setFullDuplex(duplex.isChecked());
         config.setWallPackage(text(wallPackage));
         return true;
     }

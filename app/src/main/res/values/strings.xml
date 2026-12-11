@@ -80,6 +80,7 @@
 
     <string name="label_background_mode">Только звонок (в фоне, поверх других приложений)</string>
     <string name="label_wall_on_boot">Открывать видеостену после загрузки</string>
+    <string name="label_full_duplex">Полный дуплекс — эксперимент (AEC)</string>
     <string name="label_wall_package">Пакет приложения видеостены</string>
     <string name="hint_wall_package">com.alexvas.dvr (tinyCam)</string>
     <string name="btn_overlay">Разрешить «поверх других окон»</string>
@@ -114,6 +115,7 @@
     <string name="ptt_talking">Говорите</string>
     <string name="ptt_latched">Включён</string>
     <string name="ptt_latched_hint">Микрофон включён, динамик заглушён</string>
+    <string name="ptt_duplex_hint">Полный дуплекс: говорите и слушайте одновременно</string>
     <string name="ptt_mic">микрофон</string>
     <string name="round_reconnect">Переподключить</string>
     <string name="round_settings">Настройки</string>
