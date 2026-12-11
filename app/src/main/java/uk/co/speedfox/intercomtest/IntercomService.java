@@ -1,5 +1,6 @@
 package uk.co.speedfox.intercomtest;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -54,6 +55,8 @@ public class IntercomService extends Service {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // Отдельный поток: снимок не должен ждать проверок тревог и наоборот.
+    private final ExecutorService snapshotExecutor = Executors.newSingleThreadExecutor();
     private final Object ringLock = new Object();
 
     private AppConfig config;
@@ -288,21 +291,68 @@ public class IntercomService extends Service {
         }
         Log.i(TAG, "Звонок: " + source);
         CallBus.ring(source);
-        showCallNotification(source);
+        prefetchSnapshot();
         startRinging();
-        main.post(() -> launchCallActivity(source));
+        main.post(() -> {
+            // Если экран звонка реально показан, heads-up уведомление не нужно:
+            // оно перекрывает заголовок и кнопки. Уведомление остаётся только
+            // запасным путём — когда экран выключен, устройство заблокировано
+            // или окно поверх других приложений поднять не удалось.
+            boolean screenShown = canShowCallScreenNow() && launchCallActivity(source);
+            if (screenShown) {
+                updateServiceNotification("ЗВОНОК в дверь", source);
+            } else {
+                showCallNotification(source);
+            }
+        });
         main.removeCallbacks(clearCallRunnable);
         main.postDelayed(clearCallRunnable, 30_000);
     }
 
-    /** В фоновом режиме поднимает экран звонка поверх tinyCam (нужно «поверх окон»). */
-    private void launchCallActivity(String source) {
-        if (!config.backgroundMode()) {
+    /** Экран включён и не заблокирован — можно показать окно звонка без уведомления. */
+    private boolean canShowCallScreenNow() {
+        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+        if (powerManager != null && !powerManager.isInteractive()) {
+            return false;
+        }
+        KeyguardManager keyguard = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        return keyguard == null || !keyguard.isKeyguardLocked();
+    }
+
+    /**
+     * Скачивает JPEG с панели одновременно со звонком: экран звонка возьмёт
+     * готовый кадр из {@link CallSnapshot} и покажет лицо посетителя сразу,
+     * не дожидаясь ни RTSP, ни отдельного HTTP-запроса из активности.
+     */
+    private void prefetchSnapshot() {
+        if (snapshotExecutor.isShutdown()) {
             return;
+        }
+        final int channel = config.snapshotChannel();
+        snapshotExecutor.execute(() -> {
+            IsapiClient current = client;
+            if (current == null) {
+                current = new IsapiClient(config.host(), config.isapiPort(),
+                        config.user(), config.password());
+                client = current;
+            }
+            try {
+                CallSnapshot.put(current.snapshot(channel));
+                Log.i(TAG, "Снимок панели: подготовлен к звонку");
+            } catch (Exception e) {
+                Log.w(TAG, "Снимок панели: " + e.getMessage());
+            }
+        });
+    }
+
+    /** В фоновом режиме поднимает экран звонка поверх tinyCam (нужно «поверх окон»). */
+    private boolean launchCallActivity(String source) {
+        if (!config.backgroundMode()) {
+            return false;
         }
         if (!Settings.canDrawOverlays(this)) {
             Log.i(TAG, "Звонок: нет разрешения «поверх других» — только уведомление");
-            return;
+            return false;
         }
         Intent intent = new Intent(this, MainActivity.class)
                 .setAction(MainActivity.ACTION_RING)
@@ -313,8 +363,10 @@ public class IntercomService extends Service {
         try {
             startActivity(intent);
             Log.i(TAG, "Звонок: экран поднят поверх других приложений");
+            return true;
         } catch (RuntimeException e) {
             Log.w(TAG, "Не удалось поднять экран звонка: " + e.getMessage());
+            return false;
         }
     }
 
@@ -396,14 +448,15 @@ public class IntercomService extends Service {
     private void clearCallNotification() {
         main.removeCallbacks(clearCallRunnable);
         stopRinging();
-        if (!callNotificationShown) {
-            return;
+        if (callNotificationShown) {
+            callNotificationShown = false;
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(ID_NOTIFICATION_CALL);
+            }
         }
-        callNotificationShown = false;
-        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (manager != null) {
-            manager.cancel(ID_NOTIFICATION_CALL);
-        }
+        // Уведомление могло не показываться (экран звонка уже на виду),
+        // но событие окончания звонка нужно активности в любом случае.
         CallBus.ringEnded();
         updateServiceNotification("Домофон работает", linkStatus);
     }
@@ -587,6 +640,7 @@ public class IntercomService extends Service {
             triggerServer = null;
         }
         executor.shutdownNow();
+        snapshotExecutor.shutdownNow();
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }

@@ -5,6 +5,9 @@
         <item name="android:windowActionBar">false</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowContentOverlay">@null</item>
+        <!-- Тёмный фон окна: не даёт белой вспышки при запуске экрана звонка -->
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:colorBackground">@color/ink</item>
     </style>
 
     <style name="Theme.IntercomTest.Settings" parent="Theme.MaterialComponents.NoActionBar">
