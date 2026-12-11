@@ -9,6 +9,7 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
 import android.os.Handler;
@@ -63,6 +64,9 @@ public final class TwoWayAudio {
     private AudioTrack track;
     private AcousticEchoCanceler echoCanceler;
     private NoiseSuppressor noiseSuppressor;
+    private AutomaticGainControl gainControl;
+    private final MicNoiseFilter micFilter = new MicNoiseFilter();
+    private final short[] filteredPcm = new short[FRAME_BYTES / 2];
     private volatile IsapiClient.AudioSocket sendSocket;
     private volatile IsapiClient.AudioSocket receiveSocket;
     private Thread startThread;
@@ -147,26 +151,39 @@ public final class TwoWayAudio {
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .build();
 
-        record = buildRecord(recordFormat, recordBuffer, MediaRecorder.AudioSource.MIC);
+        // VOICE_COMMUNICATION — источник, рассчитанный на VoIP: обычно тише
+        // и чище, чем MIC, к нему применяются системные AEC/NS, если они есть.
+        record = buildRecord(recordFormat, recordBuffer, MediaRecorder.AudioSource.VOICE_COMMUNICATION);
         if (record.getState() != AudioRecord.STATE_INITIALIZED) {
-            Log.w(TAG, "MIC недоступен, пробуем VOICE_COMMUNICATION");
+            Log.w(TAG, "VOICE_COMMUNICATION недоступен, пробуем MIC");
             record.release();
-            record = buildRecord(recordFormat, recordBuffer, MediaRecorder.AudioSource.VOICE_COMMUNICATION);
+            record = buildRecord(recordFormat, recordBuffer, MediaRecorder.AudioSource.MIC);
         }
         if (record.getState() != AudioRecord.STATE_INITIALIZED) {
             throw new IllegalStateException("микрофон недоступен");
         }
 
-        if (AcousticEchoCanceler.isAvailable()) {
+        boolean aecAvailable = AcousticEchoCanceler.isAvailable();
+        boolean nsAvailable = NoiseSuppressor.isAvailable();
+        boolean agcAvailable = AutomaticGainControl.isAvailable();
+        Log.i(TAG, "эффекты: AEC=" + aecAvailable + " NS=" + nsAvailable + " AGC=" + agcAvailable);
+        if (aecAvailable) {
             echoCanceler = AcousticEchoCanceler.create(record.getAudioSessionId());
             if (echoCanceler != null) {
                 echoCanceler.setEnabled(true);
             }
         }
-        if (NoiseSuppressor.isAvailable()) {
+        if (nsAvailable) {
             noiseSuppressor = NoiseSuppressor.create(record.getAudioSessionId());
             if (noiseSuppressor != null) {
                 noiseSuppressor.setEnabled(true);
+            }
+        }
+        if (agcAvailable) {
+            // AGC «разгоняет» уличный шум до уровня речи; для домофона это вредно.
+            gainControl = AutomaticGainControl.create(record.getAudioSessionId());
+            if (gainControl != null) {
+                gainControl.setEnabled(false);
             }
         }
 
@@ -244,18 +261,16 @@ public final class TwoWayAudio {
                 }
                 int length;
                 if (talking) {
+                    // Обрабатываем только передачу: в паузах микшер слушает
+                    // гостя, и подмешивать туда шумовой затвор не нужно.
+                    micFilter.process(pcm, read, filteredPcm);
                     length = G711.encode(activeCodec, pcm, read, encoded);
                     long micNow = System.currentTimeMillis();
                     if (micNow - lastMicLog >= 1000) {
-                        int peak = 0;
-                        for (int i = 0; i + 1 < read; i += 2) {
-                            short sample = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
-                            int amplitude = Math.abs(sample);
-                            if (amplitude > peak) {
-                                peak = amplitude;
-                            }
-                        }
-                        Log.i(TAG, "микрофон: peak=" + peak + " (0..32767)");
+                        Log.i(TAG, "микрофон: peak=" + micFilter.lastPeak
+                                + " rms=" + micFilter.lastRms
+                                + " floor=" + micFilter.noiseFloor()
+                                + " gain=" + micFilter.gainPercent() + "%");
                         lastMicLog = micNow;
                     }
                 } else {
@@ -462,6 +477,10 @@ public final class TwoWayAudio {
             noiseSuppressor.release();
             noiseSuppressor = null;
         }
+        if (gainControl != null) {
+            gainControl.release();
+            gainControl = null;
+        }
         try {
             audioManager.abandonAudioFocus(focusListener);
             audioManager.setSpeakerphoneOn(previousSpeakerphone);
@@ -472,6 +491,105 @@ public final class TwoWayAudio {
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Не удалось вернуть аудиорежим", e);
+        }
+    }
+
+    /**
+     * Программный шумодав для микрофона: обрезает низкочастотный гул,
+     * приглушает постоянный шум в паузах и не даёт сигналу перегружаться.
+     * Системных AEC/NS на этом планшете нет, поэтому обработка своя.
+     */
+    private static final class MicNoiseFilter {
+
+        private static final float HPF_ALPHA = 0.91f; // срез ~125 Гц при 8 кГц
+        private static final float CLOSED_GAIN = 0.25f; // −12 дБ в паузах
+
+        private float lastIn;
+        private float lastOut;
+        private float noiseFloor = 300f;
+        private float gain = 1f;
+        private boolean open;
+
+        int lastPeak;
+        int lastRms;
+
+        void process(byte[] pcm, int bytes, short[] scratch) {
+            int samples = bytes / 2;
+            if (samples <= 0) {
+                return;
+            }
+            double sumSq = 0;
+            int peak = 0;
+            for (int i = 0; i < samples; i++) {
+                short x = (short) ((pcm[i * 2] & 0xFF) | (pcm[i * 2 + 1] << 8));
+                float y = HPF_ALPHA * (lastOut + x - lastIn);
+                lastIn = x;
+                lastOut = y;
+                int v = Math.round(y);
+                if (v > 32767) {
+                    v = 32767;
+                } else if (v < -32768) {
+                    v = -32768;
+                }
+                scratch[i] = (short) v;
+                sumSq += (double) v * v;
+                int amplitude = Math.abs(v);
+                if (amplitude > peak) {
+                    peak = amplitude;
+                }
+            }
+
+            float rms = (float) Math.sqrt(sumSq / samples);
+            lastPeak = peak;
+            lastRms = Math.round(rms);
+
+            // Медленно следим за уровнем шума: вниз быстро, вверх осторожно,
+            // чтобы речь не поднимала оценку шума.
+            if (rms < noiseFloor) {
+                noiseFloor += (rms - noiseFloor) * 0.08f;
+            } else {
+                noiseFloor += (rms - noiseFloor) * 0.002f;
+            }
+            if (noiseFloor < 80f) {
+                noiseFloor = 80f;
+            } else if (noiseFloor > 8000f) {
+                noiseFloor = 8000f;
+            }
+
+            // Гистерезис, чтобы затвор не «дребезжал» на границе.
+            float openThreshold = Math.max(noiseFloor * 1.8f, 350f);
+            float closeThreshold = Math.max(noiseFloor * 1.2f, 220f);
+            if (!open && rms > openThreshold) {
+                open = true;
+            } else if (open && rms < closeThreshold) {
+                open = false;
+            }
+            float target = open ? 1f : CLOSED_GAIN;
+            float rate = target > gain ? 0.35f : 0.06f;
+            gain += (target - gain) * rate;
+
+            // Лимитер: не пропускаем перегруз даже после усиления.
+            int afterGate = Math.round(peak * gain);
+            float limit = afterGate > 26000 ? 26000f / afterGate : 1f;
+            float total = gain * limit;
+            for (int i = 0; i < samples; i++) {
+                int v = Math.round(scratch[i] * total);
+                if (v > 32767) {
+                    v = 32767;
+                } else if (v < -32768) {
+                    v = -32768;
+                }
+                pcm[i * 2] = (byte) v;
+                pcm[i * 2 + 1] = (byte) (v >> 8);
+            }
+        }
+
+        int noiseFloor() {
+            return Math.round(noiseFloor);
+        }
+
+        int gainPercent() {
+            return Math.round(gain * 100);
         }
     }
 

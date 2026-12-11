@@ -112,6 +112,8 @@
     <string name="ptt_hint">Держите кнопку микрофона, чтобы говорить</string>
     <string name="ptt_hold">Держать</string>
     <string name="ptt_talking">Говорите</string>
+    <string name="ptt_latched">Включён</string>
+    <string name="ptt_latched_hint">Микрофон включён, динамик заглушён</string>
     <string name="ptt_mic">микрофон</string>
     <string name="round_reconnect">Переподключить</string>
     <string name="round_settings">Настройки</string>
