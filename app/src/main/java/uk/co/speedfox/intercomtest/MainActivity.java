@@ -728,6 +728,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startTalking() {
         if (audio != null && audio.isRunning()) {
+            audio.setDuplex(config.fullDuplex() && talkLatched);
             audio.setTalking(true);
             return;
         }
@@ -738,6 +739,7 @@ public class MainActivity extends AppCompatActivity {
     private void stopTalking() {
         pendingTalk = false;
         if (audio != null) {
+            audio.setDuplex(config.fullDuplex() && talkLatched);
             audio.setTalking(false);
         }
     }
@@ -748,7 +750,8 @@ public class MainActivity extends AppCompatActivity {
         pendingTalk = true;
         setTalkPressed(true);
         startTalking();
-        setCallInfo(getString(R.string.ptt_latched_hint), 3500);
+        setCallInfo(getString(config.fullDuplex()
+                ? R.string.ptt_duplex_hint : R.string.ptt_latched_hint), 3500);
         Log.i(TAG, "Микрофон зафиксирован");
     }
 
@@ -785,6 +788,7 @@ public class MainActivity extends AppCompatActivity {
                 setCallInfo(getString(R.string.audio_started, codec.getDisplayName(), channelId), 4000);
                 if (pendingTalk && audio != null) {
                     pendingTalk = false;
+                    audio.setDuplex(config.fullDuplex() && talkLatched);
                     audio.setTalking(true);
                 }
             }
@@ -806,6 +810,7 @@ public class MainActivity extends AppCompatActivity {
         audioClient = new IsapiClient(config.host(), config.isapiPort(), config.user(), config.password());
         audio = new TwoWayAudio(this, audioClient, config.audioChannel(), config.audioCodec(), callback);
         audio.setSpeakerMuted(speakerMuted);
+        audio.setDuplex(config.fullDuplex() && talkLatched);
         audio.start();
     }
 

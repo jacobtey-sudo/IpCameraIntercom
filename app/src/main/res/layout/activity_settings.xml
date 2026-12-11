@@ -246,6 +246,11 @@
             style="@style/SettingsSwitch"
             android:text="@string/label_wall_on_boot" />
 
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swDuplex"
+            style="@style/SettingsSwitch"
+            android:text="@string/label_full_duplex" />
+
         <TextView
             style="@style/SettingsLabel"
             android:text="@string/label_wall_package" />

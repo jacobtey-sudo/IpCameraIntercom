@@ -14,6 +14,7 @@ import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.IOException;
@@ -57,8 +58,14 @@ public final class TwoWayAudio {
     private volatile boolean running;
     private volatile boolean talking;
     private volatile boolean speakerMuted;
+    private volatile boolean duplex;
+    private volatile boolean rampActive;
+    private long rampStart;
+    private float lastLoggedVolume = -1f;
     private volatile boolean started;
     private volatile boolean stopNotified;
+
+    private static final long DUPLEX_RAMP_MS = 2000;
 
     private AudioRecord record;
     private AudioTrack track;
@@ -67,6 +74,9 @@ public final class TwoWayAudio {
     private AutomaticGainControl gainControl;
     private final MicNoiseFilter micFilter = new MicNoiseFilter();
     private final short[] filteredPcm = new short[FRAME_BYTES / 2];
+    private final EchoCanceller echoCanceller = new EchoCanceller();
+    private final short[] micShorts = new short[FRAME_BYTES / 2];
+    private final short[] refShorts = new short[1024];
     private volatile IsapiClient.AudioSocket sendSocket;
     private volatile IsapiClient.AudioSocket receiveSocket;
     private Thread startThread;
@@ -261,8 +271,14 @@ public final class TwoWayAudio {
                 }
                 int length;
                 if (talking) {
-                    // Обрабатываем только передачу: в паузах микшер слушает
-                    // гостя, и подмешивать туда шумовой затвор не нужно.
+                    // В дуплексе сначала давим эхо собственного динамика,
+                    // потом чистим шум и ограничиваем уровень.
+                    if (duplex) {
+                        int samples = read / 2;
+                        bytesToShorts(pcm, samples, micShorts);
+                        echoCanceller.cancel(micShorts, samples);
+                        shortsToBytes(micShorts, samples, pcm);
+                    }
                     micFilter.process(pcm, read, filteredPcm);
                     length = G711.encode(activeCodec, pcm, read, encoded);
                     long micNow = System.currentTimeMillis();
@@ -270,7 +286,8 @@ public final class TwoWayAudio {
                         Log.i(TAG, "микрофон: peak=" + micFilter.lastPeak
                                 + " rms=" + micFilter.lastRms
                                 + " floor=" + micFilter.noiseFloor()
-                                + " gain=" + micFilter.gainPercent() + "%");
+                                + " gain=" + micFilter.gainPercent() + "%"
+                                + (duplex ? " erle=" + echoCanceller.lastErleDb() + "dB" : ""));
                         lastMicLog = micNow;
                     }
                 } else {
@@ -331,9 +348,15 @@ public final class TwoWayAudio {
                 }
                 if (activeCodec == AudioCodec.PCM16) {
                     track.write(buffer, 0, read);
+                    int samples = read / 2;
+                    if (samples <= refShorts.length) {
+                        bytesToShorts(buffer, samples, refShorts);
+                        echoCanceller.pushReference(refShorts, samples);
+                    }
                 } else {
                     int samples = G711.decode(activeCodec, buffer, read, pcm);
                     track.write(pcm, 0, samples);
+                    echoCanceller.pushReference(pcm, samples);
                 }
             }
         } catch (IOException | RuntimeException e) {
@@ -360,6 +383,11 @@ public final class TwoWayAudio {
                     // трек уже освобождён
                 }
             }
+            if (duplex) {
+                startDuplexRamp();
+            }
+        } else {
+            stopDuplexRamp();
         }
         applyVolume();
     }
@@ -369,13 +397,77 @@ public final class TwoWayAudio {
         applyVolume();
     }
 
+    /**
+     * Полный дуплекс (эксперимент): динамик не глушится во время передачи,
+     * а из микрофона вычитается эхо программным компенсатором.
+     */
+    public void setDuplex(boolean value) {
+        duplex = value;
+        if (!value) {
+            stopDuplexRamp();
+        }
+        Log.i(TAG, "полный дуплекс: " + (value ? "вкл" : "выкл"));
+        applyVolume();
+    }
+
+    /**
+     * Плавно поднимаем громкость в начале передачи: эхокомпенсатору нужно
+     * время на сходимость, иначе первые секунды дуплекса «заводятся».
+     */
+    private void startDuplexRamp() {
+        rampStart = SystemClock.elapsedRealtime();
+        rampActive = true;
+        main.removeCallbacks(duplexRamp);
+        main.post(duplexRamp);
+    }
+
+    private void stopDuplexRamp() {
+        rampActive = false;
+        main.removeCallbacks(duplexRamp);
+    }
+
+    private final Runnable duplexRamp = new Runnable() {
+        @Override
+        public void run() {
+            applyVolume();
+            if (rampActive && SystemClock.elapsedRealtime() - rampStart < DUPLEX_RAMP_MS) {
+                main.postDelayed(this, 100);
+            } else {
+                rampActive = false;
+            }
+        }
+    };
+
+    private float duplexVolume() {
+        if (!rampActive) {
+            return 1f;
+        }
+        float t = (SystemClock.elapsedRealtime() - rampStart) / (float) DUPLEX_RAMP_MS;
+        return t <= 0f ? 0f : (t >= 1f ? 1f : t);
+    }
+
     private void applyVolume() {
         AudioTrack player = track;
         if (player == null) {
             return;
         }
+        float volume;
+        if (speakerMuted) {
+            volume = 0f;
+        } else if (talking && !duplex) {
+            volume = 0f;
+        } else if (talking) {
+            volume = duplexVolume();
+        } else {
+            volume = 1f;
+        }
+        if (Math.abs(volume - lastLoggedVolume) > 0.02f) {
+            lastLoggedVolume = volume;
+            Log.i(TAG, "громкость динамика: " + volume
+                    + " (говорим=" + talking + ", дуплекс=" + duplex + ")");
+        }
         try {
-            player.setVolume(talking || speakerMuted ? 0f : 1f);
+            player.setVolume(volume);
         } catch (IllegalStateException ignored) {
             // трек уже освобождён
         }
@@ -443,6 +535,7 @@ public final class TwoWayAudio {
     }
 
     private synchronized void releaseAudio() {
+        stopDuplexRamp();
         try {
             if (record != null) {
                 try {
@@ -590,6 +683,19 @@ public final class TwoWayAudio {
 
         int gainPercent() {
             return Math.round(gain * 100);
+        }
+    }
+
+    private static void bytesToShorts(byte[] src, int samples, short[] dst) {
+        for (int i = 0; i < samples; i++) {
+            dst[i] = (short) ((src[i * 2] & 0xFF) | (src[i * 2 + 1] << 8));
+        }
+    }
+
+    private static void shortsToBytes(short[] src, int samples, byte[] dst) {
+        for (int i = 0; i < samples; i++) {
+            dst[i * 2] = (byte) (src[i] & 0xFF);
+            dst[i * 2 + 1] = (byte) (src[i] >> 8);
         }
     }
 
