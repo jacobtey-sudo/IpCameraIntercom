@@ -243,6 +243,14 @@ public final class AppConfig {
         prefs.edit().putBoolean("full_duplex", value).apply();
     }
 
+    public boolean panelNoiseReduce() {
+        return prefs.getBoolean("panel_noise_reduce", true);
+    }
+
+    public void setPanelNoiseReduce(boolean value) {
+        prefs.edit().putBoolean("panel_noise_reduce", value).apply();
+    }
+
     /** Открывать приложение видеостены после загрузки планшета. */
     public boolean wallOnBoot() {
         return prefs.getBoolean("wall_on_boot", true);

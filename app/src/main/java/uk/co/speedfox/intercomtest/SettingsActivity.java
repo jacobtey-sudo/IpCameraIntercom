@@ -48,6 +48,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat backgroundMode;
     private SwitchCompat wallOnBoot;
     private SwitchCompat duplex;
+    private SwitchCompat panelNoise;
     private EditText wallPackage;
     private TextView permissionStatus;
     private TextView ringtoneName;
@@ -69,6 +70,7 @@ public class SettingsActivity extends AppCompatActivity {
         rtspPath = findViewById(R.id.etRtspPath);
         audioChannel = findViewById(R.id.etAudioChannel);
         codecSpinner = findViewById(R.id.spCodec);
+        panelNoise = findViewById(R.id.swPanelNoise);
         unlockSpinner = findViewById(R.id.spUnlock);
         outputId = findViewById(R.id.etOutputId);
         pulseMs = findViewById(R.id.etPulse);
@@ -199,6 +201,7 @@ public class SettingsActivity extends AppCompatActivity {
         backgroundMode.setChecked(config.backgroundMode());
         wallOnBoot.setChecked(config.wallOnBoot());
         duplex.setChecked(config.fullDuplex());
+        panelNoise.setChecked(config.panelNoiseReduce());
         wallPackage.setText(config.wallPackage());
         updateRingtoneLabel();
         updatePermissionStatus();
@@ -241,6 +244,7 @@ public class SettingsActivity extends AppCompatActivity {
         config.setBackgroundMode(backgroundMode.isChecked());
         config.setWallOnBoot(wallOnBoot.isChecked());
         config.setFullDuplex(duplex.isChecked());
+        config.setPanelNoiseReduce(panelNoise.isChecked());
         config.setWallPackage(text(wallPackage));
         return true;
     }

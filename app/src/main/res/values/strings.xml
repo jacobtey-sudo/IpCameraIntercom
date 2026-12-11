@@ -31,6 +31,7 @@
 
     <string name="section_panel">Панель</string>
     <string name="section_audio">Двусторонний звук</string>
+    <string name="label_panel_noise">Шумоподавление панели (ISAPI)</string>
     <string name="section_lock">Замок</string>
     <string name="section_trigger">HTTP-триггер</string>
     <string name="section_behavior">Поведение</string>

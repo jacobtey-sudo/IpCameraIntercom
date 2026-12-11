@@ -120,8 +120,37 @@ public class IntercomService extends Service {
         }
 
         client = new IsapiClient(config.host(), config.isapiPort(), config.user(), config.password());
+        applyPanelAudioSettings();
         startTriggerServer();
         startAlertWatcher();
+    }
+
+    /** Применяет настройки аудио панели (шумоподавление) в фоне. */
+    private void applyPanelAudioSettings() {
+        final boolean noiseReduce = config.panelNoiseReduce();
+        final int channel = parseChannelId(config.audioChannel());
+        executor.execute(() -> {
+            IsapiClient current = client;
+            if (current == null) {
+                return;
+            }
+            try {
+                current.setTwoWayAudioNoiseReduce(noiseReduce, channel);
+            } catch (Exception e) {
+                Log.w(TAG, "Шумоподавление панели: " + e.getMessage());
+            }
+        });
+    }
+
+    private static int parseChannelId(String value) {
+        if (value != null) {
+            try {
+                return Integer.parseInt(value.trim());
+            } catch (NumberFormatException ignored) {
+                // ниже вернём канал по умолчанию
+            }
+        }
+        return 1;
     }
 
     @Override
@@ -161,6 +190,7 @@ public class IntercomService extends Service {
         if (old != null) {
             old.close();
         }
+        applyPanelAudioSettings();
         startTriggerServer();
         startAlertWatcher();
         updateServiceNotification("Настройки применены", linkStatus);
