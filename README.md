@@ -18,7 +18,6 @@
 ```
 Модель:   DS-I114W (deviceName «Intercom», deviceType «IPCamera»)
 Прошивка: V5.4.81 build 190111
-S/N:      ***REMOVED***
 ```
 
 Что подтверждено живыми запросами к панели:
