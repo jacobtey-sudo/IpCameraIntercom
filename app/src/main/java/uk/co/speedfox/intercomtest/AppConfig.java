@@ -19,6 +19,7 @@ public final class AppConfig {
     public static final String DEFAULT_RTSP_PATH = "/Streaming/Channels/101";
     public static final int DEFAULT_TRIGGER_PORT = 8090;
     public static final int DEFAULT_PULSE_MS = 600;
+    public static final int DEFAULT_MJPEG_PORT = 8091;
 
     private final SharedPreferences prefs;
 
@@ -282,6 +283,83 @@ public final class AppConfig {
 
     public void setRingtoneUri(String value) {
         prefs.edit().putString("ringtone_uri", value == null ? "" : value.trim()).apply();
+    }
+
+    // --- Датчик Tuya BLE (TH05) -----------------------------------------
+    // Ключи устройства не зашиты в код: задаются в настройках и хранятся
+    // в SharedPreferences приложения.
+
+    public boolean tuyaEnabled() {
+        return prefs.getBoolean("tuya_enabled", false);
+    }
+
+    public void setTuyaEnabled(boolean value) {
+        prefs.edit().putBoolean("tuya_enabled", value).apply();
+    }
+
+    public String tuyaMac() {
+        return clean(prefs.getString("tuya_mac", ""), "");
+    }
+
+    public void setTuyaMac(String value) {
+        prefs.edit().putString("tuya_mac", clean(value, "")).apply();
+    }
+
+    public String tuyaUuid() {
+        return clean(prefs.getString("tuya_uuid", ""), "");
+    }
+
+    public void setTuyaUuid(String value) {
+        prefs.edit().putString("tuya_uuid", clean(value, "")).apply();
+    }
+
+    public String tuyaLocalKey() {
+        return clean(prefs.getString("tuya_local_key", ""), "");
+    }
+
+    public void setTuyaLocalKey(String value) {
+        prefs.edit().putString("tuya_local_key", clean(value, "")).apply();
+    }
+
+    public String tuyaSecKey() {
+        return clean(prefs.getString("tuya_sec_key", ""), "");
+    }
+
+    public void setTuyaSecKey(String value) {
+        prefs.edit().putString("tuya_sec_key", clean(value, "")).apply();
+    }
+
+    public String tuyaDeviceId() {
+        return clean(prefs.getString("tuya_device_id", ""), "");
+    }
+
+    public void setTuyaDeviceId(String value) {
+        prefs.edit().putString("tuya_device_id", clean(value, "")).apply();
+    }
+
+    public String tuyaProductId() {
+        return clean(prefs.getString("tuya_product_id", ""), "");
+    }
+
+    public void setTuyaProductId(String value) {
+        prefs.edit().putString("tuya_product_id", clean(value, "")).apply();
+    }
+
+    public boolean tuyaConfigured() {
+        return !tuyaMac().isEmpty() && !tuyaUuid().isEmpty()
+                && !tuyaLocalKey().isEmpty() && !tuyaDeviceId().isEmpty();
+    }
+
+    public int mjpegPort() {
+        int port = parseInt(prefs.getString("mjpeg_port", String.valueOf(DEFAULT_MJPEG_PORT)), DEFAULT_MJPEG_PORT);
+        return (port >= 1024 && port <= 65535) ? port : DEFAULT_MJPEG_PORT;
+    }
+
+    public void setMjpegPort(int value) {
+        if (value < 1024 || value > 65535) {
+            value = DEFAULT_MJPEG_PORT;
+        }
+        prefs.edit().putString("mjpeg_port", String.valueOf(value)).apply();
     }
 
     // --- Производные ----------------------------------------------------

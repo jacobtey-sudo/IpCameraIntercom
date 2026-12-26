@@ -17,6 +17,12 @@ import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SwitchCompat;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +55,15 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat wallOnBoot;
     private SwitchCompat duplex;
     private SwitchCompat panelNoise;
+    private SwitchCompat tuyaEnabled;
+    private EditText tuyaMac;
+    private EditText tuyaUuid;
+    private EditText tuyaDeviceId;
+    private EditText tuyaProductId;
+    private EditText tuyaLocalKey;
+    private EditText tuyaSecKey;
+    private EditText mjpegPort;
+    private TextView sensorTestStatus;
     private EditText wallPackage;
     private TextView permissionStatus;
     private TextView ringtoneName;
@@ -84,6 +99,15 @@ public class SettingsActivity extends AppCompatActivity {
         backgroundMode = findViewById(R.id.swBackground);
         wallOnBoot = findViewById(R.id.swWallOnBoot);
         duplex = findViewById(R.id.swDuplex);
+        tuyaEnabled = findViewById(R.id.swTuya);
+        tuyaMac = findViewById(R.id.etTuyaMac);
+        tuyaUuid = findViewById(R.id.etTuyaUuid);
+        tuyaDeviceId = findViewById(R.id.etTuyaDevId);
+        tuyaProductId = findViewById(R.id.etTuyaProductId);
+        tuyaLocalKey = findViewById(R.id.etTuyaLocalKey);
+        tuyaSecKey = findViewById(R.id.etTuyaSecKey);
+        mjpegPort = findViewById(R.id.etMjpegPort);
+        sensorTestStatus = findViewById(R.id.tvSensorTest);
         wallPackage = findViewById(R.id.etWallPackage);
         permissionStatus = findViewById(R.id.tvPermissionStatus);
         ringtoneName = findViewById(R.id.tvRingtone);
@@ -111,6 +135,7 @@ public class SettingsActivity extends AppCompatActivity {
             IntercomService.launchWallNow(this);
             Toast.makeText(this, R.string.wall_opening, Toast.LENGTH_SHORT).show();
         });
+        findViewById(R.id.btnTestSensor).setOnClickListener(v -> testSensor());
         findViewById(R.id.btnTestRing).setOnClickListener(v -> {
             if (!applyFields()) {
                 return;
@@ -202,6 +227,14 @@ public class SettingsActivity extends AppCompatActivity {
         wallOnBoot.setChecked(config.wallOnBoot());
         duplex.setChecked(config.fullDuplex());
         panelNoise.setChecked(config.panelNoiseReduce());
+        tuyaEnabled.setChecked(config.tuyaEnabled());
+        tuyaMac.setText(config.tuyaMac());
+        tuyaUuid.setText(config.tuyaUuid());
+        tuyaDeviceId.setText(config.tuyaDeviceId());
+        tuyaProductId.setText(config.tuyaProductId());
+        tuyaLocalKey.setText(config.tuyaLocalKey());
+        tuyaSecKey.setText(config.tuyaSecKey());
+        mjpegPort.setText(String.valueOf(config.mjpegPort()));
         wallPackage.setText(config.wallPackage());
         updateRingtoneLabel();
         updatePermissionStatus();
@@ -245,8 +278,57 @@ public class SettingsActivity extends AppCompatActivity {
         config.setWallOnBoot(wallOnBoot.isChecked());
         config.setFullDuplex(duplex.isChecked());
         config.setPanelNoiseReduce(panelNoise.isChecked());
+        config.setTuyaEnabled(tuyaEnabled.isChecked());
+        config.setTuyaMac(text(tuyaMac));
+        config.setTuyaUuid(text(tuyaUuid));
+        config.setTuyaDeviceId(text(tuyaDeviceId));
+        config.setTuyaProductId(text(tuyaProductId));
+        config.setTuyaLocalKey(text(tuyaLocalKey));
+        config.setTuyaSecKey(text(tuyaSecKey));
+        config.setMjpegPort(intValue(mjpegPort, AppConfig.DEFAULT_MJPEG_PORT));
         config.setWallPackage(text(wallPackage));
         return true;
+    }
+
+    /** Читает /status у локального MJPEG-сервера датчика (127.0.0.1). */
+    private void testSensor() {
+        final int port = intValue(mjpegPort, AppConfig.DEFAULT_MJPEG_PORT);
+        sensorTestStatus.setText(R.string.sensor_testing);
+        executor.execute(() -> {
+            String result;
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("http://127.0.0.1:" + port + "/status");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(2500);
+                conn.setRequestMethod("GET");
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    throw new IOException("HTTP " + code);
+                }
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (sb.length() > 0) {
+                            sb.append('\n');
+                        }
+                        sb.append(line);
+                    }
+                }
+                result = sb.toString();
+            } catch (Exception e) {
+                result = getString(R.string.sensor_test_error, port, e.getMessage());
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+            final String message = result;
+            runOnUiThread(() -> sensorTestStatus.setText(message));
+        });
     }
 
     // ==== Мелодия вызова ================================================

@@ -62,6 +62,9 @@ public class IntercomService extends Service {
     private AppConfig config;
     private volatile IsapiClient client;
     private TriggerServer triggerServer;
+    private SensorState sensorState;
+    private TuyaBleSensor tuyaSensor;
+    private TempCameraServer tempServer;
     private PowerManager.WakeLock wakeLock;
     private Thread alertThread;
     private volatile boolean alertRunning;
@@ -122,7 +125,39 @@ public class IntercomService extends Service {
         client = new IsapiClient(config.host(), config.isapiPort(), config.user(), config.password());
         applyPanelAudioSettings();
         startTriggerServer();
+        startSensorStack();
         startAlertWatcher();
+    }
+
+    // ==== Датчик TH05: BLE и локальный MJPEG ============================
+
+    private void startSensorStack() {
+        stopSensorStack();
+        sensorState = new SensorState();
+        tempServer = new TempCameraServer(config.mjpegPort(), sensorState);
+        tempServer.start();
+        if (!config.tuyaEnabled()) {
+            sensorState.setStatus("Датчик выключен в настройках");
+        } else if (!config.tuyaConfigured()) {
+            sensorState.setStatus("Датчик: заполните ключи в настройках");
+        } else {
+            tuyaSensor = new TuyaBleSensor(this, config, sensorState);
+            tuyaSensor.start();
+        }
+    }
+
+    private void stopSensorStack() {
+        TuyaBleSensor sensor = tuyaSensor;
+        tuyaSensor = null;
+        if (sensor != null) {
+            sensor.stop();
+        }
+        TempCameraServer server = tempServer;
+        tempServer = null;
+        if (server != null) {
+            server.stop();
+        }
+        sensorState = null;
     }
 
     /** Применяет настройки аудио панели (шумоподавление) в фоне. */
@@ -192,6 +227,7 @@ public class IntercomService extends Service {
         }
         applyPanelAudioSettings();
         startTriggerServer();
+        startSensorStack();
         startAlertWatcher();
         updateServiceNotification("Настройки применены", linkStatus);
         CallBus.status("Настройки применены");
@@ -228,15 +264,22 @@ public class IntercomService extends Service {
     }
 
     private String buildStatus() {
-        return "IpCameraIntercom\n"
-                + "host=" + config.host() + ":" + config.isapiPort() + "\n"
-                + "rtsp=" + config.rtspUrl() + "\n"
-                + "audioChannel=" + (config.audioChannel().isEmpty() ? "auto" : config.audioChannel())
-                + ", codec=" + config.audioCodec().getSetting() + "\n"
-                + "unlock=" + config.unlockMode().getSetting() + ", output=" + config.outputId()
-                + ", pulse=" + config.pulseMs() + "ms\n"
-                + "alertStream=" + (config.alertStreamEnabled() ? "on" : "off") + "\n"
-                + "link=" + linkStatus + "\n";
+        StringBuilder sb = new StringBuilder();
+        sb.append("IpCameraIntercom\n")
+                .append("host=").append(config.host()).append(":").append(config.isapiPort()).append("\n")
+                .append("rtsp=").append(config.rtspUrl()).append("\n")
+                .append("audioChannel=").append(config.audioChannel().isEmpty() ? "auto" : config.audioChannel())
+                .append(", codec=").append(config.audioCodec().getSetting()).append("\n")
+                .append("unlock=").append(config.unlockMode().getSetting()).append(", output=").append(config.outputId())
+                .append(", pulse=").append(config.pulseMs()).append("ms\n")
+                .append("alertStream=").append(config.alertStreamEnabled() ? "on" : "off").append("\n")
+                .append("link=").append(linkStatus).append("\n");
+        SensorState st = sensorState;
+        if (st != null) {
+            sb.append("mjpeg=http://127.0.0.1:").append(config.mjpegPort()).append("/temp.mjpg\n");
+            sb.append(st.statusText());
+        }
+        return sb.toString();
     }
 
     // ==== Поток событий панели ==========================================
@@ -656,6 +699,7 @@ public class IntercomService extends Service {
     public void onDestroy() {
         alertRunning = false;
         stopRingingInternal();
+        stopSensorStack();
         main.removeCallbacksAndMessages(null);
         Thread thread = alertThread;
         if (thread != null) {

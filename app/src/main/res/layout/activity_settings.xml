@@ -182,6 +182,98 @@
 
         <TextView
             style="@style/SettingsSection"
+            android:text="@string/section_tuya" />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swTuya"
+            style="@style/SettingsSwitch"
+            android:text="@string/label_tuya_enabled" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_tuya_mac" />
+        <EditText
+            android:id="@+id/etTuyaMac"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_tuya_mac"
+            android:inputType="text" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_tuya_uuid" />
+        <EditText
+            android:id="@+id/etTuyaUuid"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_tuya_uuid"
+            android:inputType="text" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_tuya_devid" />
+        <EditText
+            android:id="@+id/etTuyaDevId"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_tuya_devid"
+            android:inputType="text" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_tuya_productid" />
+        <EditText
+            android:id="@+id/etTuyaProductId"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_tuya_productid"
+            android:inputType="text" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_tuya_localkey" />
+        <EditText
+            android:id="@+id/etTuyaLocalKey"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_tuya_localkey"
+            android:inputType="textPassword" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_tuya_seckey" />
+        <EditText
+            android:id="@+id/etTuyaSecKey"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_tuya_seckey"
+            android:inputType="textPassword" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="@string/label_mjpeg_port" />
+        <EditText
+            android:id="@+id/etMjpegPort"
+            style="@style/SettingsInput"
+            android:hint="@string/hint_mjpeg_port"
+            android:inputType="number" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="@string/hint_tuya_url" />
+
+        <Button
+            android:id="@+id/btnTestSensor"
+            style="@style/IntercomButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/btn_test_sensor" />
+
+        <TextView
+            android:id="@+id/tvSensorTest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:textColor="#FFB0BEC5"
+            android:textSize="14sp" />
+
+        <TextView
+            style="@style/SettingsSection"
             android:text="@string/section_behavior" />
 
         <androidx.appcompat.widget.SwitchCompat

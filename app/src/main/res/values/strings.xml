@@ -35,6 +35,26 @@
     <string name="section_lock">Замок</string>
     <string name="section_trigger">HTTP-триггер</string>
     <string name="section_behavior">Поведение</string>
+    <string name="section_tuya">Датчик Tuya BLE (TH05)</string>
+    <string name="label_tuya_enabled">Опрашивать датчик температуры/влажности</string>
+    <string name="label_tuya_mac">MAC-адрес датчика</string>
+    <string name="hint_tuya_mac">AA:BB:CC:DD:EE:FF</string>
+    <string name="label_tuya_uuid">UUID устройства</string>
+    <string name="hint_tuya_uuid">16 символов из данных устройства Tuya</string>
+    <string name="label_tuya_devid">Device ID</string>
+    <string name="hint_tuya_devid">device_id</string>
+    <string name="label_tuya_productid">Product ID</string>
+    <string name="hint_tuya_productid">product_id</string>
+    <string name="label_tuya_localkey">Local key</string>
+    <string name="hint_tuya_localkey">секретный ключ устройства</string>
+    <string name="label_tuya_seckey">Sec key (новый формат, если есть)</string>
+    <string name="hint_tuya_seckey">пусто для старого формата ключей</string>
+    <string name="label_mjpeg_port">Порт локального MJPEG (/temp.mjpg)</string>
+    <string name="hint_mjpeg_port">8091</string>
+    <string name="hint_tuya_url">tinyCam → добавить камеру → (Generic):\nhttp://127.0.0.1:8091/temp.mjpg\nПроверка: http://127.0.0.1:8091/status</string>
+    <string name="btn_test_sensor">Проверить датчик</string>
+    <string name="sensor_testing">Проверка локального сервера датчика…</string>
+    <string name="sensor_test_error">Нет ответа от датчика на 127.0.0.1:%1$s. Сохраните настройки и дождитесь запуска сервиса.\n%2$s</string>
     <string name="section_call">Мелодия вызова</string>
     <string name="section_mode">Фоновый режим и видеостена</string>
 
