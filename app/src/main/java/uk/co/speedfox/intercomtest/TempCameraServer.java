@@ -61,6 +61,26 @@ public final class TempCameraServer {
     private Paint paint;
     private LinearGradient background;
 
+    // Публикация показаний на плитке и короткая анимация при изменении:
+    // tinyCam видит анимацию как движение и отправляет кадр в Telegram.
+    private static final long PULSE_MS = 3000;
+    private static final long MIN_PUBLISH_INTERVAL_MS = 30_000;
+    private static final float TEMP_THRESHOLD_C = 0.5f;
+    private static final int HUM_THRESHOLD = 3;
+
+    private boolean havePublished;
+    private boolean pubHasTemp;
+    private float pubTemp;
+    private boolean pubHasHum;
+    private int pubHum;
+    private boolean pubHasBat;
+    private int pubBat;
+    private long pubChangedAtMs;
+    private long lastPublishMs;
+    private long pulseStartMs = -1;
+    private long pulseEndMs = -1;
+    private volatile SensorState.Snapshot displaySnapshot;
+
     private final Set<Socket> activeSockets =
             ConcurrentHashMap.newKeySet();
 
@@ -170,7 +190,71 @@ public final class TempCameraServer {
     private void frameLoop() {
         while (running) {
             long started = SystemClock.elapsedRealtime();
-            byte[] jpeg = render(state.snapshot(), System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            SensorState.Snapshot live = state.snapshot();
+            if (!havePublished) {
+                if (live.hasTemperature && live.hasHumidity) {
+                    pubHasTemp = true;
+                    pubTemp = live.temperatureC;
+                    pubHasHum = true;
+                    pubHum = live.humidity;
+                    pubHasBat = live.hasBattery;
+                    pubBat = live.battery;
+                    pubChangedAtMs = live.changedAtMs > 0 ? live.changedAtMs : now;
+                    lastPublishMs = now;
+                    havePublished = true;
+                }
+            } else {
+                if (!pubHasBat && live.hasBattery) {
+                    pubHasBat = true;
+                    pubBat = live.battery;
+                }
+                boolean meaningful = false;
+                if (live.hasTemperature
+                        && Math.abs(live.temperatureC - pubTemp) >= TEMP_THRESHOLD_C) {
+                    meaningful = true;
+                }
+                if (live.hasHumidity
+                        && Math.abs(live.humidity - pubHum) >= HUM_THRESHOLD) {
+                    meaningful = true;
+                }
+                if (live.hasBattery && pubHasBat && live.battery != pubBat) {
+                    meaningful = true;
+                }
+                if (meaningful && now - lastPublishMs >= MIN_PUBLISH_INTERVAL_MS) {
+                    pubHasTemp = live.hasTemperature;
+                    pubTemp = live.temperatureC;
+                    pubHasHum = live.hasHumidity;
+                    pubHum = live.humidity;
+                    if (live.hasBattery) {
+                        pubHasBat = true;
+                        pubBat = live.battery;
+                    }
+                    pubChangedAtMs = now;
+                    lastPublishMs = now;
+                    pulseStartMs = now;
+                    pulseEndMs = now + PULSE_MS;
+                }
+            }
+            float pulse = -1f;
+            if (pulseStartMs > 0 && now < pulseEndMs) {
+                pulse = Math.min(1f, Math.max(0f,
+                        (float) (now - pulseStartMs) / (float) PULSE_MS));
+            } else if (pulseStartMs > 0) {
+                pulseStartMs = -1;
+                pulseEndMs = -1;
+            }
+            SensorState.Snapshot display;
+            if (havePublished) {
+                display = new SensorState.Snapshot(
+                        pubHasTemp, pubTemp, pubHasHum, pubHum,
+                        pubHasBat, pubBat, live.status, live.updatedAtMs,
+                        pubChangedAtMs, live.rawDps);
+            } else {
+                display = live;
+            }
+            displaySnapshot = display;
+            byte[] jpeg = render(display, now, pulse);
             synchronized (frameLock) {
                 latestFrame = jpeg;
                 frameSeq++;
@@ -215,7 +299,11 @@ public final class TempCameraServer {
             if (get && ("/temp.mjpg".equals(path) || "/temp.mjpeg".equals(path))) {
                 streamMjpeg(out);
             } else if (get && ("/temp.jpg".equals(path) || "/snapshot.jpg".equals(path) || "/snapshot".equals(path))) {
-                sendJpeg(out, render(state.snapshot(), System.currentTimeMillis()));
+                SensorState.Snapshot snap = displaySnapshot;
+                if (snap == null) {
+                    snap = state.snapshot();
+                }
+                sendJpeg(out, render(snap, System.currentTimeMillis(), -1f));
             } else if (get && "/status".equals(path)) {
                 sendText(out, 200, "OK", "text/plain; charset=utf-8", state.statusText());
             } else if (get && ("/".equals(path) || "/index.html".equals(path))) {
@@ -338,7 +426,7 @@ public final class TempCameraServer {
 
     // ==== Отрисовка плитки 320×240 ======================================
 
-    private synchronized byte[] render(SensorState.Snapshot s, long nowMs) {
+    private synchronized byte[] render(SensorState.Snapshot s, long nowMs, float pulse) {
         if (bitmap == null) {
             bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
             canvas = new Canvas(bitmap);
@@ -349,6 +437,13 @@ public final class TempCameraServer {
         paint.setShader(background);
         canvas.drawRect(0, 0, WIDTH, HEIGHT, paint);
         paint.setShader(null);
+        if (pulse >= 0f) {
+            // Движущаяся светлая полоса: гарантирует срабатывание детектора движения tinyCam.
+            float bandH = 30f;
+            float y = 30f + (HEIGHT - 90f) * pulse;
+            paint.setColor(0x66FFD180);
+            canvas.drawRect(0f, y, WIDTH, y + bandH, paint);
+        }
 
         // Заголовок и заряд батареи.
         paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
@@ -401,8 +496,8 @@ public final class TempCameraServer {
         paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
         paint.setTextSize(13f);
         paint.setColor(0xFF90A4AE);
-        String updated = s.updatedAtMs > 0
-                ? "Данные: " + SensorState.formatTime(s.updatedAtMs)
+        String updated = s.changedAtMs > 0
+                ? "Изменено: " + SensorState.formatTime(s.changedAtMs)
                 : (s.status != null && s.status.contains("Датчик выключен")
                     ? "Датчик выключен" : "Ожидание данных…");
         canvas.drawText(fitText(updated, paint, WIDTH - 28f), WIDTH / 2f, 197f, paint);

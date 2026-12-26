@@ -22,12 +22,13 @@ public final class SensorState {
         public final int battery;
         public final String status;
         public final long updatedAtMs;
+        public final long changedAtMs;
         public final Map<Integer, String> rawDps;
 
         Snapshot(boolean hasTemperature, float temperatureC,
                  boolean hasHumidity, int humidity,
                  boolean hasBattery, int battery,
-                 String status, long updatedAtMs,
+                 String status, long updatedAtMs, long changedAtMs,
                  Map<Integer, String> rawDps) {
             this.hasTemperature = hasTemperature;
             this.temperatureC = temperatureC;
@@ -37,6 +38,7 @@ public final class SensorState {
             this.battery = battery;
             this.status = status;
             this.updatedAtMs = updatedAtMs;
+            this.changedAtMs = changedAtMs;
             this.rawDps = rawDps;
         }
     }
@@ -49,6 +51,7 @@ public final class SensorState {
     private int battery;
     private String status = "Датчик выключен";
     private long updatedAtMs;
+    private long changedAtMs;
     private final LinkedHashMap<Integer, String> rawDps = new LinkedHashMap<>();
 
     public synchronized void setStatus(String value) {
@@ -62,28 +65,45 @@ public final class SensorState {
             return;
         }
         long n = ((Number) value).longValue();
+        long now = System.currentTimeMillis();
         boolean reading = false;
+        boolean changed = false;
         switch (id) {
             case 1:
                 // TH05: температура в десятых долях градуса Цельсия.
-                temperatureC = n / 10.0f;
+                float newTemp = n / 10.0f;
+                if (!hasTemperature || temperatureC != newTemp) {
+                    changed = true;
+                }
+                temperatureC = newTemp;
                 hasTemperature = true;
                 reading = true;
                 break;
             case 2:
-                humidity = (int) n;
+                int newHum = (int) n;
+                if (!hasHumidity || humidity != newHum) {
+                    changed = true;
+                }
+                humidity = newHum;
                 hasHumidity = true;
                 reading = true;
                 break;
             case 4:
-                battery = (int) n;
+                int newBat = (int) n;
+                if (!hasBattery || battery != newBat) {
+                    changed = true;
+                }
+                battery = newBat;
                 hasBattery = true;
                 break;
             default:
                 break;
         }
         if (reading) {
-            updatedAtMs = System.currentTimeMillis();
+            updatedAtMs = now;
+        }
+        if (changed) {
+            changedAtMs = now;
         }
     }
 
@@ -91,7 +111,7 @@ public final class SensorState {
         return new Snapshot(hasTemperature, temperatureC,
                 hasHumidity, humidity,
                 hasBattery, battery,
-                status, updatedAtMs,
+                status, updatedAtMs, changedAtMs,
                 Collections.unmodifiableMap(new LinkedHashMap<>(rawDps)));
     }
 
